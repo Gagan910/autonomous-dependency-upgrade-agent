@@ -1,0 +1,271 @@
+
+from django.db import models
+
+
+class Repository(models.Model):
+
+    # GitHub's unique repository identifier
+    github_id = models.BigIntegerField(unique=True)
+
+    # Basic repository information
+    name = models.CharField(max_length=255)
+    full_name = models.CharField(max_length=255, unique=True)
+    owner = models.CharField(max_length=255)
+
+    # Repository URLs
+    github_url = models.URLField(max_length=500, unique=True)
+    clone_url = models.URLField(max_length=500)
+
+    # Repository metadata
+    description = models.TextField(blank=True, default="")
+    primary_language = models.CharField(
+        max_length=100,
+        blank=True,
+        default=""
+    )
+    default_branch = models.CharField(
+        max_length=255,
+        default="main"
+    )
+
+    # Repository status
+    is_private = models.BooleanField(default=False)
+    is_archived = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    # GitHub statistics
+    stars = models.PositiveIntegerField(default=0)
+    forks = models.PositiveIntegerField(default=0)
+    open_issues = models.PositiveIntegerField(default=0)
+
+    # Timestamps
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return self.full_name
+
+
+class DependencyFile(models.Model):
+
+    FILE_TYPE_CHOICES = [
+        ("requirements.txt", "Requirements"),
+        ("pyproject.toml", "PyProject"),
+        ("Pipfile", "Pipfile"),
+        ("poetry.lock", "Poetry Lock"),
+    ]
+
+    repository = models.ForeignKey(
+        Repository,
+        on_delete=models.CASCADE,
+        related_name="dependency_files",
+    )
+
+    name = models.CharField(max_length=255)
+
+    path = models.CharField(max_length=1000)
+
+    file_type = models.CharField(
+        max_length=50,
+        choices=FILE_TYPE_CHOICES,
+    )
+
+    download_url = models.URLField(max_length=1000)
+
+    size = models.PositiveBigIntegerField(default=0)
+
+    content_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+    )
+
+    last_scanned_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["path"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["repository", "path"],
+                name="unique_dependency_file_per_repository",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.repository.full_name} - {self.path}"
+
+
+
+class Dependency(models.Model):
+
+    dependency_file = models.ForeignKey(
+        DependencyFile,
+        on_delete=models.CASCADE,
+        related_name="dependencies",
+    )
+
+    package_name = models.CharField(max_length=255)
+
+    version_specifier = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    declared_version = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    resolved_version = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    extras = models.JSONField(default=list, blank=True)
+
+    marker = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+    )
+
+    is_applicable = models.BooleanField(default=True)
+
+    dependency_group = models.CharField(
+        max_length=100,
+        default="runtime",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["package_name"]
+
+    def __str__(self):
+        return f"{self.package_name} {self.version_specifier}"
+
+
+
+class Vulnerability(models.Model):
+
+    osv_id = models.CharField(
+        max_length=100,
+        unique=True,
+    )
+
+    summary = models.TextField(blank=True, default="")
+
+    details = models.TextField(blank=True, default="")
+
+    aliases = models.JSONField(default=list, blank=True)
+
+    severity = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
+    cvss_score = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    published_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    modified_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    references = models.JSONField(default=list, blank=True)
+
+    affected_ranges = models.JSONField(default=list, blank=True)
+
+    source = models.CharField(
+        max_length=50,
+        default="OSV",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-modified_at"]
+
+    def __str__(self):
+        return self.osv_id
+
+
+
+class DependencyVulnerability(models.Model):
+
+    dependency = models.ForeignKey(
+        Dependency,
+        on_delete=models.CASCADE,
+        related_name="vulnerability_links",
+    )
+
+    vulnerability = models.ForeignKey(
+        Vulnerability,
+        on_delete=models.CASCADE,
+        related_name="dependency_links",
+    )
+
+    # Exact version found during dependency analysis
+    detected_version = models.CharField(max_length=100)
+
+    # First known safe version, when provided by OSV
+    fixed_version = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
+    # Preserve the OSV affected-range evidence
+    affected_ranges = models.JSONField(
+        default=list,
+        blank=True,
+    )
+
+    is_resolved = models.BooleanField(default=False)
+
+    first_detected_at = models.DateTimeField(auto_now_add=True)
+    last_detected_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-last_detected_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "dependency",
+                    "vulnerability",
+                    "detected_version",
+                ],
+                name="unique_dependency_vulnerability_version",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.dependency.package_name} "
+            f"{self.detected_version} - {self.vulnerability.osv_id}"
+        )
