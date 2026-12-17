@@ -2,8 +2,9 @@
 import tomllib
 
 from packaging.requirements import Requirement, InvalidRequirement
-from packaging.markers import default_environment
 
+from packaging.markers import Marker, default_environment
+from packaging.utils import canonicalize_name
 
 class DependencyParser:
 
@@ -193,5 +194,228 @@ class DependencyParser:
                     "source": "poetry.lock",
                     "group": dependency_group,
                 })
+
+        return dependencies
+    
+    @staticmethod
+    def parse_uv_lock(content: str) -> list[dict]:
+        data = tomllib.loads(content)
+        packages = data.get("package", [])
+        dependencies = []
+
+        environment = default_environment()
+
+        def normalize_name(name: str) -> str:
+            return str(canonicalize_name(name))
+
+        def marker_applies(marker: str | None) -> bool:
+            if not marker:
+                return True
+
+            return Marker(marker).evaluate(environment)
+
+        def combine_markers(
+            parent_marker: str | None,
+            child_marker: str | None,
+        ) -> str | None:
+            if parent_marker and child_marker:
+                return f"({parent_marker}) and ({child_marker})"
+
+            return parent_marker or child_marker
+
+        def resolution_applies(markers: list[str]) -> bool:
+            if not markers:
+                return True
+
+            return any(
+                marker_applies(marker)
+                for marker in markers
+            )
+
+        packages_by_name = {}
+
+        for package in packages:
+            name = package.get("name")
+            version = package.get("version")
+
+            if not name or not version:
+                continue
+
+            packages_by_name.setdefault(
+                normalize_name(name), []
+            ).append(package)
+
+        def find_locked_package(reference: dict) -> list[dict]:
+            candidates = packages_by_name.get(
+                normalize_name(reference["name"]), []
+            )
+
+            matched = []
+
+            for candidate in candidates:
+                if (
+                    reference.get("version")
+                    and candidate.get("version") != reference["version"]
+                ):
+                    continue
+
+                if (
+                    reference.get("source")
+                    and candidate.get("source", {}) != reference["source"]
+                ):
+                    continue
+
+                matched.append(candidate)
+
+            return matched
+
+        def add_package(
+            package: dict,
+            group: str,
+            marker: str | None,
+            parent_applicable: bool,
+        ) -> None:
+
+            resolution_markers = package.get(
+                "resolution-markers", []
+            )
+
+            is_applicable = (
+                parent_applicable
+                and marker_applies(marker)
+                and resolution_applies(resolution_markers)
+            )
+
+            dependencies.append({
+                "name": package["name"],
+                "version_specifier": f"=={package['version']}",
+                "exact_version": package["version"],
+                "extras": [],
+                "marker": marker,
+                "is_applicable": is_applicable,
+                "resolution_markers": resolution_markers,
+                "lock_source": package.get("source", {}),
+                "source": "uv.lock",
+                "group": group,
+            })
+
+        root_packages = [
+            package
+            for package in packages
+            if package.get("source", {}).get("editable") == "."
+        ]
+
+        visited = set()
+
+        def traverse(
+            reference: dict,
+            group: str,
+            parent_marker: str | None = None,
+            parent_applicable: bool = True,
+        ) -> None:
+
+            marker = combine_markers(
+                parent_marker,
+                reference.get("marker"),
+            )
+
+            for package in find_locked_package(reference):
+
+                resolution_markers = package.get(
+                    "resolution-markers", []
+                )
+
+                package_applicable = (
+                    parent_applicable
+                    and marker_applies(marker)
+                    and resolution_applies(resolution_markers)
+                )
+
+                identity = (
+                    normalize_name(package["name"]),
+                    package["version"],
+                    str(package.get("source", {})),
+                    group,
+                    marker or "",
+                )
+
+                if identity in visited:
+                    continue
+
+                visited.add(identity)
+
+                add_package(
+                    package,
+                    group,
+                    marker,
+                    parent_applicable,
+                )
+
+                for child in package.get("dependencies", []):
+                    traverse(
+                        child,
+                        group,
+                        marker,
+                        package_applicable,
+                    )
+
+        for root in root_packages:
+
+            for reference in root.get("dependencies", []):
+                traverse(reference, "runtime")
+
+            for group_name, references in root.get(
+                "dev-dependencies", {}
+            ).items():
+
+                for reference in references:
+                    traverse(
+                        reference,
+                        f"development:{group_name}",
+                    )
+
+        root_package_ids = {
+            (
+                normalize_name(package["name"]),
+                package["version"],
+                str(package.get("source", {})),
+            )
+            for package in root_packages
+        }
+
+        known_packages = {
+            (
+                normalize_name(item["name"]),
+                item["exact_version"],
+                str(item["lock_source"]),
+            )
+            for item in dependencies
+        }
+
+        for package in packages:
+
+            name = package.get("name")
+            version = package.get("version")
+
+            if not name or not version:
+                continue
+
+            identity = (
+                normalize_name(name),
+                version,
+                str(package.get("source", {})),
+            )
+
+            if identity in root_package_ids:
+                continue
+
+            if identity not in known_packages:
+                add_package(
+                    package,
+                    "unknown",
+                    None,
+                    True,
+                )
+                known_packages.add(identity)
 
         return dependencies

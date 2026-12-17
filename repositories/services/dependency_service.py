@@ -1,4 +1,5 @@
 
+import json
 from django.db import transaction
 
 from repositories.models import Dependency, DependencyFile
@@ -9,11 +10,15 @@ from repositories.services.github_service import GitHubService
 class DependencyService:
 
     @staticmethod
-    def parse_and_save(dependency_file: DependencyFile) -> list[Dependency]:
+    def parse_and_save(
+        dependency_file: DependencyFile,
+        content: str | None = None,
+    ) -> list[Dependency]:
 
-        content = GitHubService.download_dependency_file(
-            dependency_file.download_url
-        )
+        if content is None:
+            content = GitHubService.download_dependency_file(
+                dependency_file.download_url
+            )
 
         if dependency_file.file_type == "requirements.txt":
 
@@ -30,6 +35,12 @@ class DependencyService:
         elif dependency_file.file_type == "poetry.lock":
 
             parsed_dependencies = DependencyParser.parse_poetry_lock(
+                content
+            )
+            
+        elif dependency_file.file_type == "uv.lock":
+
+            parsed_dependencies = DependencyParser.parse_uv_lock(
                 content
             )
 
@@ -51,16 +62,40 @@ class DependencyService:
                 "Existing dependency records were not modified."
             )
 
-        # Build the identity set before touching the database.
-        incoming = {}
+                # Build identities before modifying the database.
+        is_lockfile = dependency_file.file_type in (
+            "poetry.lock",
+            "uv.lock",
+        )
 
-        for item in parsed_dependencies:
-
-            identity = (
+        
+        def build_identity(item):
+            return (
                 item["name"].strip().lower(),
                 item.get("group", "runtime"),
                 item.get("marker") or "",
+                (
+                    json.dumps(
+                        item.get("resolution_markers", []),
+                        sort_keys=True,
+                    )
+                    if dependency_file.file_type == "uv.lock"
+                    else ""
+                ),
+                (
+                    json.dumps(
+                        item.get("lock_source", {}),
+                        sort_keys=True,
+                    )
+                    if dependency_file.file_type == "uv.lock"
+                    else ""
+                ),
             )
+
+        incoming = {}
+
+        for item in parsed_dependencies:
+            identity = build_identity(item)
 
             if identity in incoming:
                 raise ValueError(
@@ -79,11 +114,28 @@ class DependencyService:
                 )
             )
 
+            
             existing_by_identity = {
                 (
                     dependency.package_name.strip().lower(),
                     dependency.dependency_group,
                     dependency.marker,
+                    (
+                        json.dumps(
+                            dependency.resolution_markers,
+                            sort_keys=True,
+                        )
+                        if dependency_file.file_type == "uv.lock"
+                        else ""
+                    ),
+                    (
+                        json.dumps(
+                            dependency.lock_source,
+                            sort_keys=True,
+                        )
+                        if dependency_file.file_type == "uv.lock"
+                        else ""
+                    ),
                 ): dependency
                 for dependency in existing_dependencies
             }
@@ -102,29 +154,39 @@ class DependencyService:
                         version_specifier=item["version_specifier"],
                         declared_version=(
                             item.get("exact_version") or ""
-                            if dependency_file.file_type != "poetry.lock"
+                            if dependency_file.file_type not in ("poetry.lock", "uv.lock")
                             else ""
                         ),
                         resolved_version=(
                             item.get("exact_version", "")
-                            if dependency_file.file_type == "poetry.lock"
+                            if dependency_file.file_type in ("poetry.lock", "uv.lock")
                             else ""
                         ),
                         extras=item["extras"],
-                        is_applicable=item["is_applicable"],
+                        is_applicable=item["is_applicable"],                        
                     )
 
                 else:
 
                     dependency.package_name = item["name"]
                     dependency.version_specifier = item["version_specifier"]
-                    if dependency_file.file_type == "poetry.lock":
+                    if dependency_file.file_type in ("poetry.lock", "uv.lock"):
                         dependency.resolved_version = item.get("exact_version") or ""
+                        dependency.declared_version = ""
                     else:
                         dependency.declared_version = item.get("exact_version") or ""
+                        dependency.resolved_version = ""
                     dependency.extras = item["extras"]
                     dependency.is_applicable = item["is_applicable"]
 
+                dependency.resolution_markers = item.get(
+                    "resolution_markers", []
+                )
+
+                dependency.lock_source = item.get(
+                    "lock_source", {}
+                )
+                
                 dependency.save()
 
                 saved_dependencies.append(dependency)

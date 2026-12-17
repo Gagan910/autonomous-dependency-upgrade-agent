@@ -5,8 +5,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from repositories.services.repository_service import RepositoryService
+from repositories.models import Repository
+from repositories.services.dependency_file_service import DependencyFileService
+from repositories.services.dependency_service import DependencyService
+
 from repositories.serializers import RepositorySerializer
 
+from repositories.services.repository_vulnerability_service import (
+    RepositoryVulnerabilityService,
+)
 
 class RepositoryRegisterView(APIView):
 
@@ -64,4 +71,93 @@ class RepositoryRegisterView(APIView):
             return Response(
                 {"error": "Unable to communicate with GitHub."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+class RepositoryScanView(APIView):
+
+    def post(self, request, repository_id):
+
+        try:
+            repository = Repository.objects.get(id=repository_id)
+
+        except Repository.DoesNotExist:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            scan_results = DependencyFileService.scan_repository(repository)
+
+            dependency_summary = []
+
+            for item in scan_results:
+                dependency_file = item["file"]
+
+                dependencies = DependencyService.parse_and_save(
+                    dependency_file,
+                    content=item["content"],
+                )
+
+                dependency_summary.append({
+                    "file": dependency_file.path,
+                    "status": item["status"],
+                    "dependencies_found": len(dependencies),
+                })
+
+            return Response(
+                {
+                    "repository": repository.full_name,
+                    "files_scanned": len(dependency_summary),
+                    "results": dependency_summary,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        except RequestException:
+            return Response(
+                {"error": "Unable to download repository dependency files."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        except (ValueError, RuntimeError) as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+            
+
+class RepositoryVulnerabilityScanView(APIView):
+
+    def post(self, request, repository_id):
+
+        try:
+            repository = Repository.objects.get(id=repository_id)
+
+        except Repository.DoesNotExist:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            results = RepositoryVulnerabilityService.scan_repository(
+                repository
+            )
+
+            return Response(
+                results,
+                status=status.HTTP_200_OK,
+            )
+
+        except RequestException:
+            return Response(
+                {"error": "Unable to communicate with OSV API."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        except (ValueError, RuntimeError) as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
             )

@@ -82,6 +82,7 @@ class DependencyFileService:
                 "file": dependency_file,
                 "status": status,
                 "content_hash": content_hash,
+                "content": content,
             })
 
         return scan_results

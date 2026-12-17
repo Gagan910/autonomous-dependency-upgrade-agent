@@ -141,6 +141,16 @@ class Dependency(models.Model):
         blank=True,
         default="",
     )
+    
+    resolution_markers = models.JSONField(
+        default=list,
+        blank=True,
+    )
+
+    lock_source = models.JSONField(
+        default=dict,
+        blank=True,
+    )
 
     is_applicable = models.BooleanField(default=True)
 

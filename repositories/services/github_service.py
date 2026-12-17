@@ -97,6 +97,7 @@ class GitHubService:
             "pyproject.toml",
             "Pipfile",
             "poetry.lock",
+            "uv.lock",
         }
 
         dependency_files = []

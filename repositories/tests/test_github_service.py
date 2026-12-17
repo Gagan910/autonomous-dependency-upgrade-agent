@@ -133,3 +133,58 @@ class GitHubServiceTests(SimpleTestCase):
             "https://raw.githubusercontent.com/"
             "example/project/main/backend/requirements.txt",
         )
+
+
+    @patch("repositories.services.github_service.requests.get")
+    def test_discovers_uv_lock_file(self, mock_get):
+
+        repository_response = Mock()
+        repository_response.json.return_value = {
+            "default_branch": "main"
+        }
+
+        tree_response = Mock()
+        tree_response.json.return_value = {
+            "truncated": False,
+            "tree": [
+                {
+                    "path": "uv.lock",
+                    "type": "blob",
+                    "size": 500,
+                },
+                {
+                    "path": "backend/uv.lock",
+                    "type": "blob",
+                    "size": 600,
+                },
+            ],
+        }
+
+        mock_get.side_effect = [
+            repository_response,
+            tree_response,
+        ]
+
+        result = GitHubService.find_dependency_files(
+            "example",
+            "project",
+        )
+
+        self.assertEqual(len(result), 2)
+
+        paths = [item["path"] for item in result]
+
+        self.assertIn("uv.lock", paths)
+        self.assertIn("backend/uv.lock", paths)
+
+        root_file = next(
+            item for item in result
+            if item["path"] == "uv.lock"
+        )
+
+        self.assertEqual(root_file["name"], "uv.lock")
+        self.assertEqual(
+            root_file["download_url"],
+            "https://raw.githubusercontent.com/"
+            "example/project/main/uv.lock",
+        )
