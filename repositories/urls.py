@@ -4,6 +4,7 @@ from repositories.views import (
     RepositoryRegisterView,
     RepositoryScanView,
     RepositoryVulnerabilityScanView,
+    DependencyUpgradePlanView,
 )
 
 urlpatterns = [
@@ -17,5 +18,10 @@ urlpatterns = [
         "<int:repository_id>/vulnerabilities/scan/",
         RepositoryVulnerabilityScanView.as_view(),
         name="repository-vulnerability-scan",
+    ),
+    path(
+        "<int:repository_id>/dependencies/<int:dependency_id>/upgrade-plan/",
+        DependencyUpgradePlanView.as_view(),
+        name="dependency-upgrade-plan",
     ),
 ]

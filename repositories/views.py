@@ -5,14 +5,21 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from repositories.services.repository_service import RepositoryService
-from repositories.models import Repository
+from repositories.models import Dependency, Repository
 from repositories.services.dependency_file_service import DependencyFileService
 from repositories.services.dependency_service import DependencyService
 
 from repositories.serializers import RepositorySerializer
 
+from repositories.services.dependency_conflict_service import (
+    DependencyConflictService,
+)
+
 from repositories.services.repository_vulnerability_service import (
     RepositoryVulnerabilityService,
+)
+from repositories.services.upgrade_planner_service import (
+    UpgradePlannerService,
 )
 
 class RepositoryRegisterView(APIView):
@@ -104,12 +111,36 @@ class RepositoryScanView(APIView):
                     "status": item["status"],
                     "dependencies_found": len(dependencies),
                 })
+            # Retrieve all dependencies saved for this repository.
+            repository_dependencies = Dependency.objects.filter(
+                dependency_file__repository=repository
+            ).select_related("dependency_file")
 
+            # Convert database records into conflict analyzer input.
+            conflict_input = [
+                {
+                    "name": dependency.package_name,
+                    "version_specifier": dependency.version_specifier,
+                    "group": dependency.dependency_group,
+                    "marker": dependency.marker,
+                    "is_applicable": dependency.is_applicable,
+                }
+                for dependency in repository_dependencies
+            ]
+
+            # Analyze dependency version constraints.
+            conflict_report = (
+                DependencyConflictService.analyze_dependencies(
+                    conflict_input
+                )
+            )
+            
             return Response(
                 {
                     "repository": repository.full_name,
                     "files_scanned": len(dependency_summary),
                     "results": dependency_summary,
+                    "dependency_conflicts": conflict_report,
                 },
                 status=status.HTTP_200_OK,
             )
@@ -153,6 +184,89 @@ class RepositoryVulnerabilityScanView(APIView):
         except RequestException:
             return Response(
                 {"error": "Unable to communicate with OSV API."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        except (ValueError, RuntimeError) as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+            
+class DependencyUpgradePlanView(APIView):
+
+    def post(self, request, repository_id, dependency_id):
+
+        try:
+            repository = Repository.objects.get(
+                id=repository_id
+            )
+
+            dependency = Dependency.objects.select_related(
+                "dependency_file",
+                "dependency_file__repository",
+            ).get(
+                id=dependency_id,
+                dependency_file__repository=repository,
+            )
+
+        except Repository.DoesNotExist:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        except Dependency.DoesNotExist:
+            return Response(
+                {"error": "Dependency not found in this repository."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            target_python_version = request.data.get(
+                "target_python_version"
+            )
+
+            target_environment = request.data.get(
+                "target_environment"
+            )
+
+            dependency_records = [
+                {
+                    "name": record["package_name"],
+                    "version_specifier": record["version_specifier"],
+                    "group": record["dependency_group"],
+                    "marker": record["marker"],
+                    "is_applicable": record["is_applicable"],
+                }
+                for record in Dependency.objects.filter(
+                    dependency_file__repository=repository
+                ).values(
+                    "package_name",
+                    "version_specifier",
+                    "dependency_group",
+                    "marker",
+                    "is_applicable",
+                )
+            ]
+
+            planner = UpgradePlannerService()
+
+            result = planner.plan_dependency_upgrade(
+                dependency=dependency,
+                target_python_version=target_python_version,
+                target_environment=target_environment,
+                dependency_records=dependency_records,
+            )
+
+            return Response(
+                result,
+                status=status.HTTP_200_OK,
+            )
+
+        except RequestException:
+            return Response(
+                {"error": "Unable to retrieve package information from PyPI."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 

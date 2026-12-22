@@ -131,6 +131,66 @@ class GitHubService:
 
         return dependency_files
 
+
+    @staticmethod
+    def get_python_version_files(owner: str, repo: str) -> dict:
+
+        repository = GitHubService.get_repository(owner, repo)
+        branch = repository["default_branch"]
+
+        tree_data = GitHubService.get_repository_tree(
+            owner=owner,
+            repo=repo,
+            branch=branch,
+        )
+
+        if tree_data.get("truncated"):
+            raise RuntimeError(
+                "GitHub returned a truncated repository tree. "
+                "Cannot reliably detect the Python version."
+            )
+
+        supported_files = {
+            ".python-version",
+            "pyproject.toml",
+            "Pipfile",
+            "runtime.txt",
+        }
+
+        repository_files = {}
+
+        for item in tree_data.get("tree", []):
+
+            if item["type"] != "blob":
+                continue
+
+            file_name = item["path"].rsplit("/", 1)[-1]
+
+            # Initially, inspect only root-level configuration files.
+            if (
+                item["path"] == file_name
+                and file_name in supported_files
+            ):
+                encoded_branch = quote(branch, safe="")
+                encoded_path = quote(item["path"], safe="/")
+
+                download_url = (
+                    f"https://raw.githubusercontent.com/"
+                    f"{owner}/{repo}/{encoded_branch}/{encoded_path}"
+                )
+
+                response = requests.get(
+                    download_url,
+                    headers=GitHubService.HEADERS,
+                    timeout=15,
+                )
+
+                response.raise_for_status()
+
+                repository_files[file_name] = response.text
+
+        return repository_files
+
     @staticmethod
     def download_dependency_file(download_url: str) -> str:
 
