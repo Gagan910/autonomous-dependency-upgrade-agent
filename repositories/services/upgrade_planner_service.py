@@ -6,11 +6,9 @@ from repositories.services.pypi_service import PyPIService
 from repositories.services.upgrade_impact_service import (
     UpgradeImpactService,
 )
-
 from repositories.services.environment_compatibility_service import (
     EnvironmentCompatibilityService,
 )
-
 from repositories.services.python_version_service import (
     PythonVersionService,
 )
@@ -33,7 +31,6 @@ class UpgradePlannerService:
 
         distribution_files = release.get("distribution_files")
 
-        # Backward compatibility for older release metadata.
         if distribution_files is None:
             requires_python = release.get("requires_python", [])
 
@@ -65,7 +62,8 @@ class UpgradePlannerService:
             return None
 
         usable_files = [
-            file for file in distribution_files
+            file
+            for file in distribution_files
             if not file.get("is_yanked", False)
         ]
 
@@ -119,7 +117,7 @@ class UpgradePlannerService:
             compatibility_service
             or EnvironmentCompatibilityService()
         )
-        
+
         self.impact_service = (
             impact_service or UpgradeImpactService()
         )
@@ -143,8 +141,9 @@ class UpgradePlannerService:
         )
 
         python_version_source = None
-        
-        # Validate the explicitly supplied target environment.
+        python_detection_error = None
+
+        # Validate an explicitly supplied target environment.
         if target_environment is not None:
             if not isinstance(target_environment, dict):
                 raise ValueError(
@@ -169,7 +168,7 @@ class UpgradePlannerService:
 
             target_python_version = environment_python_version
 
-        # Automatically detect the repository's Python version.
+        # Automatically detect the repository Python version.
         if target_python_version is None:
             dependency_file = dependency.dependency_file
 
@@ -185,20 +184,43 @@ class UpgradePlannerService:
                         repository
                     )
 
-                    target_python_version = detection["python_version"]
-                    python_version_source = detection["source"]
+                    if not isinstance(detection, dict):
+                        raise ValueError(
+                            "Python version detection returned invalid data."
+                        )
 
-                except Exception:
+                    detected_version = detection.get("python_version")
+
+                    if detected_version:
+                        Version(detected_version)
+                        target_python_version = detected_version
+                        python_version_source = detection.get("source")
+
+                    else:
+                        python_detection_error = (
+                            "No Python runtime version could be established "
+                            "from the repository configuration files."
+                        )
+
+                except Exception as exc:
                     target_python_version = None
                     python_version_source = None
+                    python_detection_error = str(exc)
 
-        # Validate current dependency version.
+            else:
+                python_detection_error = (
+                    "Repository information is unavailable for "
+                    "Python version detection."
+                )
+
+        # Validate the current dependency version.
         if not current_version:
             return {
                 "package": dependency.package_name,
                 "status": "skipped",
                 "reason": "No exact current version is available.",
                 "candidates": [],
+                "python_detection_error": python_detection_error,
             }
 
         try:
@@ -210,6 +232,7 @@ class UpgradePlannerService:
                 "status": "skipped",
                 "reason": "Current version is invalid.",
                 "candidates": [],
+                "python_detection_error": python_detection_error,
             }
 
         # Retrieve available PyPI releases.
@@ -224,6 +247,7 @@ class UpgradePlannerService:
                 "status": "error",
                 "reason": str(exc),
                 "candidates": [],
+                "python_detection_error": python_detection_error,
             }
 
         file_type = dependency.dependency_file.file_type
@@ -233,7 +257,8 @@ class UpgradePlannerService:
             "uv.lock",
         }
 
-        # Lockfile versions are resolved versions, not original constraints.
+        # Lockfile versions are resolved versions,
+        # not original dependency constraints.
         constraint = None
 
         if not is_lockfile and dependency.version_specifier:
@@ -248,6 +273,7 @@ class UpgradePlannerService:
                     "status": "skipped",
                     "reason": "Invalid version constraint.",
                     "candidates": [],
+                    "python_detection_error": python_detection_error,
                 }
 
         candidates = []
@@ -270,19 +296,24 @@ class UpgradePlannerService:
             )
 
             constraint_satisfied = (
-                constraint.contains(candidate, prereleases=False)
+                constraint.contains(
+                    candidate,
+                    prereleases=False,
+                )
                 if constraint is not None
                 else None
             )
-            
+
             artifact_results = []
 
             if target_environment is not None:
                 for distribution_file in release.get(
-                    "distribution_files", []
+                    "distribution_files",
+                    [],
                 ):
                     if distribution_file.get("is_yanked", False):
                         continue
+
                     filename = distribution_file.get("filename")
 
                     if not filename:
@@ -305,26 +336,32 @@ class UpgradePlannerService:
                     })
 
             compatible_wheels = [
-                item for item in artifact_results
+                item
+                for item in artifact_results
                 if item["status"] == "wheel_compatible"
             ]
 
             incompatible_wheels = [
-                item for item in artifact_results
+                item
+                for item in artifact_results
                 if item["status"] == "wheel_incompatible"
             ]
 
             source_distributions = [
-                item for item in artifact_results
+                item
+                for item in artifact_results
                 if item["artifact_type"] == "source_distribution"
             ]
 
             if compatible_wheels:
                 artifact_status = "compatible_wheel_available"
+
             elif source_distributions:
                 artifact_status = "source_build_required"
+
             elif incompatible_wheels:
                 artifact_status = "no_compatible_wheel"
+
             else:
                 artifact_status = "unknown"
 
@@ -344,9 +381,8 @@ class UpgradePlannerService:
 
                     elif artifact_status == "no_compatible_wheel":
                         environment_compatible = False
-                        
-            # Analyze the impact of this proposed upgrade
-            # against the repository's complete dependency set.
+
+            # Analyze the impact against the complete dependency set.
             upgrade_impact = None
 
             if dependency_records is not None:
@@ -364,13 +400,31 @@ class UpgradePlannerService:
             requires_manual_review = True
             block_reasons = []
 
-            if upgrade_impact is None:
+            # Explicit incompatibility always blocks the candidate.
+            if python_compatible is False:
+                upgrade_status = "incompatible_python"
+                block_reasons.append(
+                    "Candidate is incompatible with the target Python version."
+                )
+
+            elif environment_compatible is False:
+                upgrade_status = "incompatible_environment"
+                block_reasons.append(
+                    "Candidate is incompatible with the target environment."
+                )
+
+            # Missing impact analysis cannot establish readiness.
+            elif upgrade_impact is None:
                 block_reasons.append(
                     "Dependency impact analysis was not performed."
                 )
 
+            # Preserve impact-analysis outcomes when compatibility is unknown.
+            # Unknown is not the same as incompatible; explicit incompatibility
+            # has already been rejected above.
             elif upgrade_impact["status"] == "conflict":
-                upgrade_status = "blocked"
+                upgrade_status = "constraint_change_required"
+                requires_manual_review = True
 
                 block_reasons.extend(
                     item.get(
@@ -394,7 +448,7 @@ class UpgradePlannerService:
             elif upgrade_impact["status"] == "compatible":
                 upgrade_status = "ready"
                 requires_manual_review = False
-            
+
             candidates.append({
                 **release,
                 "upgrade_status": upgrade_status,
@@ -419,9 +473,8 @@ class UpgradePlannerService:
             key=lambda item: Version(item["version"]),
             reverse=True,
         )
-        
-        # Classify candidates using combined compatibility when
-        # a target environment is provided.
+
+        # Classify candidates using combined compatibility.
         compatibility_key = (
             "environment_compatible"
             if target_environment is not None
@@ -429,21 +482,26 @@ class UpgradePlannerService:
         )
 
         compatible_candidates = [
-            item for item in candidates
+            item
+            for item in candidates
             if item[compatibility_key] is True
         ]
 
         incompatible_candidates = [
-            item for item in candidates
+            item
+            for item in candidates
             if item[compatibility_key] is False
         ]
 
         unknown_compatibility_candidates = [
-            item for item in candidates
+            item
+            for item in candidates
             if item[compatibility_key] is None
         ]
 
         # Determine the overall planning status.
+        # Unknown compatibility is reported separately above; it must not
+        # overwrite the dependency/lockfile planning classification.
         if not candidates:
             status = "up_to_date"
 
@@ -476,7 +534,7 @@ class UpgradePlannerService:
 
         else:
             status = "candidates_found"
-        
+
         return {
             "package": dependency.package_name,
             "current_version": str(current),
@@ -484,6 +542,7 @@ class UpgradePlannerService:
             "constraint": dependency.version_specifier,
             "target_python_version": target_python_version,
             "python_version_source": python_version_source,
+            "python_detection_error": python_detection_error,
             "compatible_candidates": compatible_candidates,
             "incompatible_candidates": incompatible_candidates,
             "unknown_compatibility_candidates": (

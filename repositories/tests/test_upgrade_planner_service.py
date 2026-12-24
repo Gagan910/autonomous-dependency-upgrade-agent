@@ -1140,7 +1140,7 @@ class UpgradePlannerServiceTests(SimpleTestCase):
 
         impact_service.analyze_upgrade_impact.assert_not_called()
 
-    def test_conflicting_upgrade_is_marked_blocked(self):
+    def test_conflicting_upgrade_requires_constraint_change(self):
 
         impact_service = Mock()
 
@@ -1189,11 +1189,28 @@ class UpgradePlannerServiceTests(SimpleTestCase):
 
         candidate = result["candidates"][0]
 
-        self.assertEqual(candidate["upgrade_status"], "blocked")
+        self.assertEqual(
+            candidate["upgrade_status"],
+            "constraint_change_required",
+        )
         self.assertTrue(candidate["requires_manual_review"])
         self.assertIn(
             "Version constraint conflict.",
             candidate["block_reasons"],
+        )
+        
+        approval_service = UpgradeApprovalService()
+
+        approval = approval_service.evaluate_candidate(candidate)
+
+        self.assertFalse(approval["eligible"])
+        self.assertEqual(
+            approval["status"],
+            "requires_constraint_change",
+        )
+        self.assertEqual(
+            approval["action"],
+            "review_dependency_constraints",
         )
         
     def test_review_required_upgrade_is_marked_for_manual_review(self):
