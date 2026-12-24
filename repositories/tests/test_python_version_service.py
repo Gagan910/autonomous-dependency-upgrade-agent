@@ -28,8 +28,19 @@ requires-python = ">=3.11"
 
         result = PythonVersionService.detect_version(files)
 
-        self.assertEqual(result["python_version"], "3.11")
-        self.assertEqual(result["source"], "pyproject.toml")
+        self.assertIsNone(result["python_version"])
+        self.assertEqual(
+            result["requires_python"],
+            ">=3.11",
+        )
+        self.assertEqual(
+            result["source"],
+            "pyproject.toml",
+        )
+        self.assertEqual(
+            result["detection_type"],
+            "range",
+        )
 
     def test_detects_version_from_pipfile(self):
         files = {
@@ -115,5 +126,16 @@ requires-python = ">=3.11"
             repo="requests",
         )
 
-        self.assertEqual(result["python_version"], "3.11")
-        self.assertEqual(result["source"], "pyproject.toml")
+        self.assertIsNone(result["python_version"])
+        self.assertEqual(
+            result["requires_python"],
+            ">=3.11",
+        )
+        self.assertEqual(
+            result["source"],
+            "pyproject.toml",
+        )
+        self.assertEqual(
+            result["detection_type"],
+            "range",
+        )
