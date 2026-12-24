@@ -279,3 +279,75 @@ class DependencyVulnerability(models.Model):
             f"{self.dependency.package_name} "
             f"{self.detected_version} - {self.vulnerability.osv_id}"
         )
+
+class ConstraintChangeApproval(models.Model):
+
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+    ]
+
+    repository = models.ForeignKey(
+        Repository,
+        on_delete=models.CASCADE,
+        related_name="constraint_change_approvals",
+    )
+
+    package_name = models.CharField(max_length=255)
+
+    current_constraint = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    proposed_constraint = models.CharField(max_length=255)
+
+    proposed_version = models.CharField(max_length=100)
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="pending",
+    )
+
+    reviewed_by = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    review_comment = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    reviewed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "repository",
+                    "package_name",
+                    "current_constraint",
+                    "proposed_constraint",
+                ],
+                name="unique_constraint_change_approval",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.repository.full_name} - "
+            f"{self.package_name}: {self.status}"
+        )

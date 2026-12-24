@@ -1097,3 +1097,93 @@ class UpgradeValidationServiceTests(SimpleTestCase):
         self.assertTrue(result["workspace"]["workspace_path"].exists())
 
         self.service.cleanup_validation_result(result)
+
+    def test_run_container_command_uses_custom_python_image(self):
+        with patch(
+            "repositories.services.upgrade_validation_service.subprocess.run"
+        ) as mock_run:
+            mock_run.return_value = Mock(
+                returncode=0,
+                stdout="Python 3.11",
+                stderr="",
+            )
+
+            self.service.run_container_command(
+                ["python", "--version"],
+                image="python:3.11-slim",
+            )
+
+            docker_command = mock_run.call_args.args[0]
+
+            self.assertIn("python:3.11-slim", docker_command)
+            self.assertNotIn("python:3.12-slim", docker_command)
+
+    @patch.object(UpgradeValidationService, "run_container_command")
+    def test_validation_uses_same_image_for_install_and_dependency_check(
+        self,
+        mock_run,
+    ):
+        mock_run.side_effect = [
+            {"success": True, "exit_code": 0, "stdout": "", "stderr": ""},
+            {"success": True, "exit_code": 0, "stdout": "", "stderr": ""},
+        ]
+
+        with TemporaryDirectory() as temp_dir:
+            service = UpgradeValidationService(workspace_root=temp_dir)
+            workspace = service.create_workspace()
+
+            service.validate_package_installation(
+                ["django==5.2"],
+                workspace["workspace_path"],
+                image="python:3.11-slim",
+            )
+
+        self.assertEqual(mock_run.call_count, 2)
+
+        for call in mock_run.call_args_list:
+            self.assertEqual(
+                call.kwargs["image"],
+                "python:3.11-slim",
+            )
+
+    def test_runtime_image_is_passed_to_resolution_and_validation(self):
+        self.mock_dependency_resolution_service.get_runtime_image.return_value = (
+            "python:3.11-slim"
+        )
+
+        self.mock_dependency_resolution_service.resolve_dependencies.return_value = {
+            "success": True,
+            "resolved_packages": [
+                {"package_name": "django", "version": "5.2"},
+            ],
+        }
+
+        self.service.validate_package_installation = Mock(
+            return_value={
+                "success": True,
+                "stage": "completed",
+                "installation": {"success": True},
+                "dependency_check": {"success": True},
+            }
+        )
+
+        result = self.service.resolve_and_validate_dependencies(
+            "django",
+            "5.2",
+            python_version="3.11",
+        )
+
+        self.mock_dependency_resolution_service.resolve_dependencies.assert_called_once_with(
+            "django",
+            "5.2",
+            result["workspace"]["wheelhouse_path"],
+            python_version="3.11",
+        )
+
+        self.service.validate_package_installation.assert_called_once_with(
+            ["django==5.2"],
+            result["workspace"]["workspace_path"],
+            image="python:3.11-slim",
+        )
+
+        self.service.cleanup_validation_result(result)

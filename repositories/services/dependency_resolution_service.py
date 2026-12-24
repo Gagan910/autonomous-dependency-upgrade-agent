@@ -33,6 +33,26 @@ class DependencyResolutionService:
         self.pypi_service = pypi_service or PyPIService()
 
     @staticmethod
+    def get_runtime_image(python_version):
+        if python_version is None:
+            return None
+
+        if not isinstance(python_version, str):
+            raise ValueError("Python version must be a valid version string.")
+
+        python_version = python_version.strip()
+
+        if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", python_version):
+            raise ValueError("Invalid Python runtime version.")
+
+        try:
+            Version(python_version)
+        except InvalidVersion:
+            raise ValueError("Invalid Python runtime version.")
+
+        return f"python:{python_version}-slim"
+
+    @staticmethod
     def parse_resolution_report(report_path):
         report_path = Path(report_path)
 
@@ -158,6 +178,7 @@ class DependencyResolutionService:
         package_name,
         version,
         wheelhouse_path,
+        python_version=None,
     ):
         if not isinstance(package_name, str) or not package_name.strip():
             raise ValueError("Package name must be a non-empty string.")
@@ -188,6 +209,11 @@ class DependencyResolutionService:
 
         if report_path.exists():
             report_path.unlink()
+            
+        runtime_image = (
+            self.get_runtime_image(python_version)
+            or self.image
+        )
 
         docker_command = [
             "docker",
@@ -210,7 +236,7 @@ class DependencyResolutionService:
             "bridge",
             "-v",
             f"{wheelhouse_path}:/wheelhouse",
-            self.image,
+            runtime_image,
             "python",
             "-m",
             "pip",

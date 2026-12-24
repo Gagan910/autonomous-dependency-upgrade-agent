@@ -1,15 +1,31 @@
+from repositories.services.constraint_approval_service import (
+    ConstraintApprovalService,
+)
+
+from repositories.services.constraint_approval_service import (
+    ConstraintApprovalService,
+)
+from repositories.serializers import ConstraintChangeApprovalSerializer
 
 from requests.exceptions import HTTPError, RequestException
+
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from repositories.services.repository_service import RepositoryService
+from repositories.agents.graph import dependency_graph
 from repositories.models import Dependency, Repository
+from repositories.serializers import (
+    ConstraintChangeProposalSerializer,
+    RepositorySerializer,
+)
+from repositories.services.repository_service import RepositoryService
+
 from repositories.services.dependency_file_service import DependencyFileService
+
 from repositories.services.dependency_service import DependencyService
 
-from repositories.serializers import RepositorySerializer
+
 
 from repositories.services.dependency_conflict_service import (
     DependencyConflictService,
@@ -21,6 +37,7 @@ from repositories.services.repository_vulnerability_service import (
 from repositories.services.upgrade_planner_service import (
     UpgradePlannerService,
 )
+
 
 class RepositoryRegisterView(APIView):
 
@@ -80,6 +97,7 @@ class RepositoryRegisterView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+
 class RepositoryScanView(APIView):
 
     def post(self, request, repository_id):
@@ -111,12 +129,12 @@ class RepositoryScanView(APIView):
                     "status": item["status"],
                     "dependencies_found": len(dependencies),
                 })
-            # Retrieve all dependencies saved for this repository.
+
             repository_dependencies = Dependency.objects.filter(
                 dependency_file__repository=repository
             ).select_related("dependency_file")
 
-            # Convert database records into conflict analyzer input.
+
             conflict_input = [
                 {
                     "name": dependency.package_name,
@@ -128,13 +146,13 @@ class RepositoryScanView(APIView):
                 for dependency in repository_dependencies
             ]
 
-            # Analyze dependency version constraints.
+
             conflict_report = (
                 DependencyConflictService.analyze_dependencies(
                     conflict_input
                 )
             )
-            
+
             return Response(
                 {
                     "repository": repository.full_name,
@@ -156,7 +174,7 @@ class RepositoryScanView(APIView):
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-            
+
 
 class RepositoryVulnerabilityScanView(APIView):
 
@@ -192,7 +210,8 @@ class RepositoryVulnerabilityScanView(APIView):
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-            
+
+
 class DependencyUpgradePlanView(APIView):
 
     def post(self, request, repository_id, dependency_id):
@@ -271,6 +290,108 @@ class DependencyUpgradePlanView(APIView):
             )
 
         except (ValueError, RuntimeError) as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class ConstraintChangeProposalView(APIView):
+
+    def post(self, request, repository_id):
+
+        try:
+            repository = Repository.objects.get(
+                id=repository_id
+            )
+
+        except Repository.DoesNotExist:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            result = dependency_graph.invoke({
+                "repository_id": repository.id
+            })
+
+            proposals = result.get(
+                "constraint_change_proposals",
+                [],
+            )
+
+            saved_approvals = ConstraintApprovalService.save_proposals(
+                repository_id=repository.id,
+                proposals=proposals,
+            )
+
+            serializer = ConstraintChangeProposalSerializer(
+                proposals,
+                many=True,
+            )
+
+            return Response(
+                {
+                    "repository_id": repository.id,
+                    "approval_records_saved": len(saved_approvals),
+                    "repository": repository.full_name,
+                    "status": result.get("analysis_status"),
+                    "summary": result.get(
+                        "constraint_change_summary",
+                        {},
+                    ),
+                    "proposals": serializer.data,
+                    "errors": result.get("errors", []),
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        except RequestException:
+            return Response(
+                {"error": "Unable to retrieve external package information."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        except (ValueError, RuntimeError) as error:
+            return Response(
+                {"error": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class ConstraintChangeApprovalView(APIView):
+
+    def post(self, request, repository_id, approval_id):
+
+        try:
+            repository = Repository.objects.get(
+                id=repository_id
+            )
+
+        except Repository.DoesNotExist:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            approval = ConstraintApprovalService.review_proposal(
+                approval_id=approval_id,
+                repository_id=repository_id,
+                decision=request.data.get("decision"),
+                reviewed_by=request.data.get("reviewed_by", ""),
+                review_comment=request.data.get("review_comment", ""),
+            )
+
+            serializer = ConstraintChangeApprovalSerializer(approval)
+
+            return Response(
+                serializer.data,
+                status=status.HTTP_200_OK,
+            )
+
+        except ValueError as error:
             return Response(
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,

@@ -845,3 +845,57 @@ class DependencyResolutionServiceTests(SimpleTestCase):
             result["stderr"],
         )
         self.assertEqual(result["resolved_packages"], [])
+        
+        
+    def test_default_runtime_image_is_preserved(self):
+        self.assertEqual(
+            self.service.get_runtime_image(None),
+            None,
+        )
+
+    def test_runtime_image_is_selected(self):
+        self.assertEqual(
+            self.service.get_runtime_image("3.11"),
+            "python:3.11-slim",
+        )
+
+    def test_patch_runtime_image_is_selected(self):
+        self.assertEqual(
+            self.service.get_runtime_image("3.11.8"),
+            "python:3.11.8-slim",
+        )
+
+    def test_invalid_runtime_version_is_rejected(self):
+        with self.assertRaisesMessage(
+            ValueError,
+            "Invalid Python runtime version.",
+        ):
+            self.service.get_runtime_image("latest")
+
+    def test_non_string_runtime_version_is_rejected(self):
+        with self.assertRaisesMessage(
+            ValueError,
+            "Python version must be a valid version string.",
+        ):
+            self.service.get_runtime_image(3.11)
+            
+    @patch("repositories.services.dependency_resolution_service.subprocess.run")
+    def test_docker_command_uses_selected_python_runtime(self, mock_run):
+        mock_run.return_value = Mock(
+            returncode=1,
+            stdout="",
+            stderr="Test completed",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            self.service.resolve_dependencies(
+                "django",
+                "5.2",
+                temp_dir,
+                python_version="3.11",
+            )
+
+        command = mock_run.call_args.args[0]
+
+        self.assertIn("python:3.11-slim", command)
+        self.assertNotIn("python:3.12-slim", command)

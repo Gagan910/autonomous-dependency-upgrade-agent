@@ -185,12 +185,18 @@ class UpgradeValidationService:
             "check",
         ]
 
-    def validate_package_installation(self, packages, workspace_path):
+    def validate_package_installation(
+        self,
+        packages,
+        workspace_path,
+        image=None,
+    ):
         install_command = self.build_install_command(packages)
 
         install_result = self.run_container_command(
             install_command,
             workspace_path=workspace_path,
+            image=image,
         )
 
         if not install_result["success"]:
@@ -204,6 +210,7 @@ class UpgradeValidationService:
         dependency_check = self.run_container_command(
             self.build_dependency_check_command(),
             workspace_path=workspace_path,
+            image=image,
         )
 
         return {
@@ -222,6 +229,7 @@ class UpgradeValidationService:
         package_name,
         version,
         cleanup_after_validation=False,
+        python_version=None,
     ):
         workspace = self.create_workspace()
         workspace_path = workspace["workspace_path"]
@@ -233,6 +241,7 @@ class UpgradeValidationService:
                     package_name,
                     version,
                     wheelhouse_path,
+                    python_version=python_version,
                 )
             )
 
@@ -252,9 +261,17 @@ class UpgradeValidationService:
                 for package in resolved_packages
             ]
 
+            runtime_image = (
+                self.dependency_resolution_service.get_runtime_image(
+                    python_version
+                )
+                or self.image
+            )
+
             validation_result = self.validate_package_installation(
                 package_requirements,
                 workspace_path,
+                image=runtime_image,
             )
 
             return {
@@ -385,6 +402,7 @@ class UpgradeValidationService:
         command,
         workspace_path=None,
         network_enabled=False,
+        image=None,
     ):
         if not isinstance(command, list) or not command:
             raise ValueError("Command must be a non-empty list.")
@@ -446,7 +464,7 @@ class UpgradeValidationService:
                 ])
 
         docker_command.extend([
-            self.image,
+            image or self.image,
             *command,
         ])
 

@@ -1,5 +1,6 @@
 from urllib.parse import quote
 
+import os
 import requests
 
 
@@ -10,6 +11,11 @@ class GitHubService:
     HEADERS = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
+        **(
+            {"Authorization": f"Bearer {os.getenv('GITHUB_TOKEN')}"}
+            if os.getenv("GITHUB_TOKEN")
+            else {}
+        ),
     }
 
     @staticmethod
