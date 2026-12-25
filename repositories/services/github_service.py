@@ -209,3 +209,135 @@ class GitHubService:
         response.raise_for_status()
 
         return response.text
+    @staticmethod
+    def get_file_metadata(
+        owner: str,
+        repo: str,
+        path: str,
+        branch: str,
+    ) -> dict:
+
+        encoded_path = quote(path, safe="/")
+
+        url = (
+            f"{GitHubService.BASE_URL}/repos/"
+            f"{owner}/{repo}/contents/{encoded_path}"
+        )
+
+        response = requests.get(
+            url,
+            headers=GitHubService.HEADERS,
+            params={"ref": branch},
+            timeout=15,
+        )
+
+        if response.status_code == 409:
+            raise ValueError(
+                "GitHub rejected the update because the file changed concurrently."
+            )
+
+        if response.status_code == 422:
+            raise ValueError(
+                "GitHub rejected the update. The file SHA may be outdated or the request may be invalid."
+            )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        if data.get("type") != "file":
+            raise ValueError(
+                "The requested GitHub path is not a file."
+            )
+
+        if not data.get("sha"):
+            raise ValueError(
+                "GitHub did not return the file SHA."
+            )
+
+        return {
+            "name": data["name"],
+            "path": data["path"],
+            "sha": data["sha"],
+            "size": data.get("size", 0),
+            "html_url": data.get("html_url"),
+        }
+
+    @staticmethod
+    def update_file(
+        owner: str,
+        repo: str,
+        path: str,
+        branch: str,
+        content: str,
+        sha: str,
+        commit_message: str,
+    ) -> dict:
+
+        import base64
+
+        if not all([
+            owner,
+            repo,
+            path,
+            branch,
+            sha,
+            commit_message,
+        ]):
+            raise ValueError(
+                "Repository, path, branch, SHA, and commit message are required."
+            )
+
+        if not isinstance(content, str):
+            raise ValueError("File content must be a string.")
+
+        if not os.getenv("GITHUB_TOKEN"):
+            raise ValueError(
+                "GITHUB_TOKEN is required to update GitHub files."
+            )
+
+        encoded_path = quote(path, safe="/")
+
+        url = (
+            f"{GitHubService.BASE_URL}/repos/"
+            f"{owner}/{repo}/contents/{encoded_path}"
+        )
+
+        encoded_content = base64.b64encode(
+            content.encode("utf-8")
+        ).decode("utf-8")
+
+        payload = {
+            "message": commit_message,
+            "content": encoded_content,
+            "sha": sha,
+            "branch": branch,
+        }
+
+        response = requests.put(
+            url,
+            headers=GitHubService.HEADERS,
+            json=payload,
+            timeout=30,
+        )
+
+        if response.status_code == 409:
+            raise ValueError(
+                "GitHub rejected the update because the file changed concurrently."
+            )
+
+        if response.status_code == 422:
+            raise ValueError(
+                "GitHub rejected the update. The file SHA may be outdated or the request may be invalid."
+            )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        return {
+            "path": data["content"]["path"],
+            "file_sha": data["content"]["sha"],
+            "commit_sha": data["commit"]["sha"],
+            "commit_url": data["commit"]["html_url"],
+        }

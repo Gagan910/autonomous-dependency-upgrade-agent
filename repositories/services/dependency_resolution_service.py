@@ -9,6 +9,7 @@ from repositories.services.artifact_download_service import (
 )
 
 from repositories.services.pypi_service import PyPIService
+from packaging.requirements import InvalidRequirement, Requirement
 
 class DependencyResolutionService:
 
@@ -316,5 +317,201 @@ class DependencyResolutionService:
                 "stdout": "",
                 "stderr": str(exc),
                 "requirement": requirement,
+                "resolved_packages": [],
+            }
+            
+
+
+    @staticmethod
+    def validate_requirements_file(requirements_path):
+        requirements_path = Path(requirements_path)
+
+        if not requirements_path.is_file():
+            raise ValueError("Requirements file does not exist.")
+
+        try:
+            content = requirements_path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            raise ValueError("Requirements file cannot be read as UTF-8.")
+
+        if not content.strip():
+            raise ValueError("Requirements file is empty.")
+
+        for line_number, raw_line in enumerate(
+            content.splitlines(),
+            start=1,
+        ):
+            line = raw_line.strip()
+
+            if not line or line.startswith("#"):
+                continue
+
+            if line.startswith("-") or line.startswith("@"):
+                raise ValueError(
+                    f"Unsupported requirements directive at line {line_number}."
+                )
+
+            if "\\" in line:
+                raise ValueError(
+                    f"Line continuation is not allowed at line {line_number}."
+                )
+
+            if "://" in line or line.startswith(
+                ("git+", "hg+", "svn+", "bzr+")
+            ):
+                raise ValueError(
+                    f"Direct URLs and VCS dependencies are not allowed at line {line_number}."
+                )
+
+            if line.startswith((".", "/")):
+                raise ValueError(
+                    f"Local paths are not allowed at line {line_number}."
+                )
+
+            try:
+                requirement = Requirement(line)
+            except InvalidRequirement:
+                raise ValueError(
+                    f"Unsupported requirement syntax at line {line_number}."
+                )
+
+            if requirement.url:
+                raise ValueError(
+                    f"Direct URLs are not allowed at line {line_number}."
+                )
+
+        return True
+
+
+    def resolve_requirements_file(
+        self,
+        requirements_path,
+        wheelhouse_path,
+        python_version=None,
+    ):
+        requirements_path = Path(requirements_path).resolve()
+        wheelhouse_path = Path(wheelhouse_path).resolve()
+        self.validate_requirements_file(requirements_path)
+
+        if not requirements_path.is_file():
+            raise ValueError("Requirements file does not exist.")
+
+        if not wheelhouse_path.is_dir():
+            raise ValueError("Wheelhouse directory does not exist.")
+
+        runtime_image = (
+            self.get_runtime_image(python_version)
+            or self.image
+        )
+
+        report_path = wheelhouse_path / "resolution-report.json"
+
+        if report_path.exists():
+            report_path.unlink()
+
+        docker_command = [
+            "docker",
+            "run",
+            "--rm",
+            "--memory",
+            self.memory_limit,
+            "--cpus",
+            self.cpu_limit,
+            "--pids-limit",
+            "128",
+            "--read-only",
+            "--security-opt",
+            "no-new-privileges",
+            "--cap-drop",
+            "ALL",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=128m",
+            "--network",
+            "bridge",
+            "-v",
+            f"{requirements_path}:/requirements.txt:ro",
+            "-v",
+            f"{wheelhouse_path}:/wheelhouse",
+            runtime_image,
+            "python",
+            "-m",
+            "pip",
+            "install",
+            "--dry-run",
+            "--ignore-installed",
+            "--only-binary=:all:",
+            "--report",
+            "/wheelhouse/resolution-report.json",
+            "-r",
+            "/requirements.txt",
+        ]
+
+        try:
+            result = subprocess.run(
+                docker_command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.timeout,
+                check=False,
+            )
+
+            if result.returncode != 0:
+                return {
+                    "success": False,
+                    "exit_code": result.returncode,
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "resolved_packages": [],
+                }
+
+            resolved_packages = self.parse_resolution_report(
+                report_path
+            )
+
+            verified_artifacts = self.verify_resolved_artifacts(
+                resolved_packages
+            )
+
+            downloaded_artifacts = self.download_verified_artifacts(
+                verified_artifacts,
+                wheelhouse_path,
+            )
+
+            return {
+                "success": True,
+                "exit_code": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "resolved_packages": resolved_packages,
+                "verified_artifacts": verified_artifacts,
+                "downloaded_artifacts": downloaded_artifacts,
+            }
+
+        except subprocess.TimeoutExpired:
+            return {
+                "success": False,
+                "exit_code": None,
+                "stdout": "",
+                "stderr": "Requirements resolution timed out.",
+                "resolved_packages": [],
+            }
+
+        except FileNotFoundError:
+            return {
+                "success": False,
+                "exit_code": None,
+                "stdout": "",
+                "stderr": "Docker executable was not found.",
+                "resolved_packages": [],
+            }
+
+        except ValueError as exc:
+            return {
+                "success": False,
+                "exit_code": None,
+                "stdout": "",
+                "stderr": str(exc),
                 "resolved_packages": [],
             }

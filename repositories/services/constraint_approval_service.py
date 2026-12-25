@@ -1,4 +1,5 @@
 
+import hashlib
 from django.db import transaction
 from django.utils import timezone
 
@@ -8,12 +9,30 @@ from repositories.models import ConstraintChangeApproval, Repository
 class ConstraintApprovalService:
 
     @staticmethod
+    def calculate_content_hash(content):
+        if not isinstance(content, str):
+            raise ValueError("File content must be a string.")
+
+        return hashlib.sha256(
+            content.encode("utf-8")
+        ).hexdigest()
+
+    @staticmethod
     @transaction.atomic
-    def save_proposals(repository_id, proposals):
+    def save_proposals(repository_id, proposals, source_content):
         try:
             repository = Repository.objects.get(id=repository_id)
         except Repository.DoesNotExist:
             raise ValueError("Repository not found.")
+
+        if not isinstance(source_content, str):
+            raise ValueError("Source file content must be a string.")
+
+        source_content_hash = (
+            ConstraintApprovalService.calculate_content_hash(
+                source_content
+            )
+        )
 
         saved_records = []
 
@@ -39,6 +58,7 @@ class ConstraintApprovalService:
                 proposed_constraint=proposed_constraint,
                 defaults={
                     "proposed_version": proposed_version,
+                    "source_content_hash": source_content_hash,
                     "status": "pending",
                 },
             )
@@ -90,3 +110,58 @@ class ConstraintApprovalService:
         )
 
         return approval
+
+    @staticmethod
+    def verify_approved_proposal(
+        repository_id,
+        package_name,
+        current_constraint,
+        proposed_version,
+        source_content,
+    ):
+        if not package_name or not proposed_version:
+            raise ValueError(
+                "Package name and proposed version are required."
+            )
+
+        proposed_constraint = f"=={proposed_version}"
+
+        try:
+            approval = ConstraintChangeApproval.objects.get(
+                repository_id=repository_id,
+                package_name__iexact=package_name,
+                current_constraint=current_constraint or "",
+                proposed_constraint=proposed_constraint,
+                proposed_version=proposed_version,
+            )
+        except ConstraintChangeApproval.DoesNotExist:
+            raise ValueError(
+                "No matching approved constraint change was found."
+            )
+        except ConstraintChangeApproval.MultipleObjectsReturned:
+            raise ValueError(
+                "Multiple matching approval records were found."
+            )
+
+        if approval.status != "approved":
+            raise ValueError(
+                "Constraint change has not been approved."
+            )
+        current_hash = (
+            ConstraintApprovalService.calculate_content_hash(
+                source_content
+            )
+        )
+
+        if not approval.source_content_hash:
+            raise ValueError(
+                "Approval does not contain a source file hash."
+            )
+
+        if approval.source_content_hash != current_hash:
+            raise ValueError(
+                "Dependency file changed after approval."
+            )
+            
+        return approval
+    

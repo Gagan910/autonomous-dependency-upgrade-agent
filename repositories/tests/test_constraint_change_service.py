@@ -47,3 +47,19 @@ class ConstraintChangeServiceTests(SimpleTestCase):
                 current_constraint="=>7.2.6",
                 proposed_version="9.2.0",
             )
+            
+    def test_rejects_whitespace_only_package_name(self):
+        with self.assertRaises(ValueError):
+            self.service.propose_constraint_change(
+                package_name="   ",
+                current_constraint="==7.2.6",
+                proposed_version="9.2.0",
+            )
+
+    def test_rejects_missing_proposed_version(self):
+        with self.assertRaises(ValueError):
+            self.service.propose_constraint_change(
+                package_name="Sphinx",
+                current_constraint="==7.2.6",
+                proposed_version="",
+            )

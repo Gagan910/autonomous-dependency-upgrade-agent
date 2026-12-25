@@ -1,3 +1,4 @@
+import tempfile
 import json
 
 from pathlib import Path
@@ -899,3 +900,352 @@ class DependencyResolutionServiceTests(SimpleTestCase):
 
         self.assertIn("python:3.11-slim", command)
         self.assertNotIn("python:3.12-slim", command)
+        
+
+    def test_requirements_file_missing_is_rejected(self):
+        with TemporaryDirectory() as temp_dir:
+            missing_file = Path(temp_dir) / "requirements.txt"
+
+            with self.assertRaisesMessage(
+                ValueError,
+                "Requirements file does not exist.",
+            ):
+                self.service.resolve_requirements_file(
+                    missing_file,
+                    temp_dir,
+                )
+
+    def test_requirements_file_missing_wheelhouse_is_rejected(self):
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "requests==2.32.5\n",
+                encoding="utf-8",
+            )
+
+            missing_wheelhouse = Path(temp_dir) / "missing"
+
+            with self.assertRaisesMessage(
+                ValueError,
+                "Wheelhouse directory does not exist.",
+            ):
+                self.service.resolve_requirements_file(
+                    requirements_file,
+                    missing_wheelhouse,
+                )
+
+    @patch(
+        "repositories.services.dependency_resolution_service.DependencyResolutionService.download_verified_artifacts"
+    )
+    @patch(
+        "repositories.services.dependency_resolution_service.DependencyResolutionService.verify_resolved_artifacts"
+    )
+    @patch(
+        "repositories.services.dependency_resolution_service.DependencyResolutionService.parse_resolution_report"
+    )
+    @patch(
+        "repositories.services.dependency_resolution_service.subprocess.run"
+    )
+    def test_successful_requirements_file_resolution(
+        self,
+        mock_run,
+        mock_parse_report,
+        mock_verify_artifacts,
+        mock_download_artifacts,
+    ):
+        mock_run.return_value = Mock(
+            returncode=0,
+            stdout="Resolution completed",
+            stderr="",
+        )
+
+        resolved_packages = [
+            {
+                "package_name": "requests",
+                "version": "2.32.5",
+                "download_url": "https://files.pythonhosted.org/packages/requests.whl",
+                "sha256": "a" * 64,
+                "requested": True,
+            },
+        ]
+
+        verified_artifacts = [{"package_name": "requests"}]
+        downloaded_artifacts = [{"package_name": "requests"}]
+
+        mock_parse_report.return_value = resolved_packages
+        mock_verify_artifacts.return_value = verified_artifacts
+        mock_download_artifacts.return_value = downloaded_artifacts
+
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "requests==2.32.5\n",
+                encoding="utf-8",
+            )
+
+            wheelhouse = Path(temp_dir) / "wheelhouse"
+            wheelhouse.mkdir()
+
+            result = self.service.resolve_requirements_file(
+                requirements_file,
+                wheelhouse,
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            result["resolved_packages"],
+            resolved_packages,
+        )
+        self.assertEqual(
+            result["verified_artifacts"],
+            verified_artifacts,
+        )
+        self.assertEqual(
+            result["downloaded_artifacts"],
+            downloaded_artifacts,
+        )
+
+        mock_parse_report.assert_called_once()
+        mock_verify_artifacts.assert_called_once_with(
+            resolved_packages
+        )
+        mock_download_artifacts.assert_called_once_with(
+            verified_artifacts,
+            wheelhouse.resolve(),
+        )
+
+    @patch(
+        "repositories.services.dependency_resolution_service.subprocess.run"
+    )
+    def test_requirements_file_resolution_failure(self, mock_run):
+        mock_run.return_value = Mock(
+            returncode=1,
+            stdout="",
+            stderr="No matching distribution found.",
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "requests==2.32.5\n",
+                encoding="utf-8",
+            )
+
+            wheelhouse = Path(temp_dir) / "wheelhouse"
+            wheelhouse.mkdir()
+
+            result = self.service.resolve_requirements_file(
+                requirements_file,
+                wheelhouse,
+            )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["exit_code"], 1)
+        self.assertIn(
+            "No matching distribution",
+            result["stderr"],
+        )
+
+    @patch(
+        "repositories.services.dependency_resolution_service.subprocess.run"
+    )
+    def test_requirements_file_resolution_timeout(self, mock_run):
+        import subprocess
+
+        mock_run.side_effect = subprocess.TimeoutExpired(
+            cmd="docker",
+            timeout=300,
+        )
+
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "requests==2.32.5\n",
+                encoding="utf-8",
+            )
+
+            wheelhouse = Path(temp_dir) / "wheelhouse"
+            wheelhouse.mkdir()
+
+            result = self.service.resolve_requirements_file(
+                requirements_file,
+                wheelhouse,
+            )
+
+        self.assertFalse(result["success"])
+        self.assertIsNone(result["exit_code"])
+        self.assertEqual(
+            result["stderr"],
+            "Requirements resolution timed out.",
+        )
+
+    @patch(
+        "repositories.services.dependency_resolution_service.subprocess.run"
+    )
+    def test_requirements_file_resolution_docker_not_found(
+        self,
+        mock_run,
+    ):
+        mock_run.side_effect = FileNotFoundError()
+
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "requests==2.32.5\n",
+                encoding="utf-8",
+            )
+
+            wheelhouse = Path(temp_dir) / "wheelhouse"
+            wheelhouse.mkdir()
+
+            result = self.service.resolve_requirements_file(
+                requirements_file,
+                wheelhouse,
+            )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(
+            result["stderr"],
+            "Docker executable was not found.",
+        )
+
+
+    def test_requirements_validator_accepts_valid_requirements(self):
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+
+            requirements_file.write_text(
+                "requests>=2.32,<3.0\n"
+                "django[async]==5.2\n"
+                "six==1.17.0; python_version >= '3.10'\n"
+                "# This is a comment\n",
+                encoding="utf-8",
+            )
+
+            result = self.service.validate_requirements_file(
+                requirements_file
+            )
+
+        self.assertTrue(result)
+
+    def test_requirements_validator_rejects_empty_file(self):
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text("", encoding="utf-8")
+
+            with self.assertRaisesMessage(
+                ValueError,
+                "Requirements file is empty.",
+            ):
+                self.service.validate_requirements_file(
+                    requirements_file
+                )
+
+    def test_requirements_validator_rejects_pip_directives(self):
+        unsafe_lines = [
+            "--index-url https://example.com/simple",
+            "--extra-index-url https://example.com/simple",
+            "--trusted-host example.com",
+            "-r other-requirements.txt",
+            "-c constraints.txt",
+            "-e .",
+        ]
+
+        for line in unsafe_lines:
+            with self.subTest(line=line):
+                with TemporaryDirectory() as temp_dir:
+                    requirements_file = (
+                        Path(temp_dir) / "requirements.txt"
+                    )
+                    requirements_file.write_text(
+                        line + "\n",
+                        encoding="utf-8",
+                    )
+
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "Unsupported requirements directive",
+                    ):
+                        self.service.validate_requirements_file(
+                            requirements_file
+                        )
+
+    def test_requirements_validator_rejects_direct_urls(self):
+        unsafe_lines = [
+            "package @ https://example.com/package.whl",
+            "git+https://github.com/example/package.git",
+        ]
+
+        for line in unsafe_lines:
+            with self.subTest(line=line):
+                with TemporaryDirectory() as temp_dir:
+                    requirements_file = (
+                        Path(temp_dir) / "requirements.txt"
+                    )
+                    requirements_file.write_text(
+                        line + "\n",
+                        encoding="utf-8",
+                    )
+
+                    with self.assertRaises(ValueError):
+                        self.service.validate_requirements_file(
+                            requirements_file
+                        )
+
+    def test_requirements_validator_rejects_local_paths(self):
+        unsafe_lines = [
+            "./local-package",
+            "/tmp/local-package",
+            "../another-package",
+        ]
+
+        for line in unsafe_lines:
+            with self.subTest(line=line):
+                with TemporaryDirectory() as temp_dir:
+                    requirements_file = (
+                        Path(temp_dir) / "requirements.txt"
+                    )
+                    requirements_file.write_text(
+                        line + "\n",
+                        encoding="utf-8",
+                    )
+
+                    with self.assertRaises(ValueError):
+                        self.service.validate_requirements_file(
+                            requirements_file
+                        )
+
+    @patch(
+        "repositories.services.dependency_resolution_service.subprocess.run"
+    )
+    def test_unsafe_requirements_never_start_docker(self, mock_run):
+        with TemporaryDirectory() as temp_dir:
+            requirements_file = Path(temp_dir) / "requirements.txt"
+            requirements_file.write_text(
+                "--index-url https://example.com/simple\n",
+                encoding="utf-8",
+            )
+
+            wheelhouse = Path(temp_dir) / "wheelhouse"
+            wheelhouse.mkdir()
+
+            with self.assertRaises(ValueError):
+                self.service.resolve_requirements_file(
+                    requirements_file,
+                    wheelhouse,
+                )
+
+        mock_run.assert_not_called()
+
+    def test_requirements_validator_rejects_invalid_environment_marker(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            requirements_path = Path(temp_dir) / "requirements.txt"
+            requirements_path.write_text(
+                "requests>=2.32; invalid marker syntax",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ValueError):
+                self.service.validate_requirements_file(
+                    requirements_path
+                )

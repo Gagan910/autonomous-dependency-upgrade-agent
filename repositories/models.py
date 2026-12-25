@@ -306,6 +306,12 @@ class ConstraintChangeApproval(models.Model):
 
     proposed_version = models.CharField(max_length=100)
 
+    source_content_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+    )
+
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,

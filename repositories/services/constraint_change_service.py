@@ -14,7 +14,7 @@ class ConstraintChangeService:
         current_constraint,
         proposed_version,
     ):
-        if not package_name:
+        if not isinstance(package_name, str) or not package_name.strip():
             raise ValueError("Package name is required.")
 
         try:

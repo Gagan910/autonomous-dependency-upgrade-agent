@@ -1,4 +1,7 @@
 
+import base64
+import os
+
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
@@ -188,3 +191,143 @@ class GitHubServiceTests(SimpleTestCase):
             "https://raw.githubusercontent.com/"
             "example/project/main/uv.lock",
         )
+
+    @patch("repositories.services.github_service.requests.get")
+    def test_get_file_metadata(self, mock_get):
+
+        response = Mock()
+        response.json.return_value = {
+            "type": "file",
+            "name": "requirements.txt",
+            "path": "requirements.txt",
+            "sha": "abc123",
+            "size": 100,
+            "html_url": "https://github.com/example/project/blob/main/requirements.txt",
+        }
+
+        mock_get.return_value = response
+
+        result = GitHubService.get_file_metadata(
+            owner="example",
+            repo="project",
+            path="requirements.txt",
+            branch="main",
+        )
+
+        self.assertEqual(result["sha"], "abc123")
+        self.assertEqual(result["path"], "requirements.txt")
+        response.raise_for_status.assert_called_once()
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"})
+    @patch("repositories.services.github_service.requests.put")
+    def test_update_file(self, mock_put):
+
+        response = Mock()
+        response.json.return_value = {
+            "content": {
+                "path": "requirements.txt",
+                "sha": "new-file-sha",
+            },
+            "commit": {
+                "sha": "new-commit-sha",
+                "html_url": "https://github.com/example/project/commit/new-commit-sha",
+            },
+        }
+
+        mock_put.return_value = response
+
+        content = "requests==2.32.5\n"
+
+        result = GitHubService.update_file(
+            owner="example",
+            repo="project",
+            path="requirements.txt",
+            branch="main",
+            content=content,
+            sha="old-file-sha",
+            commit_message="Update requests dependency",
+        )
+
+        self.assertEqual(result["file_sha"], "new-file-sha")
+        self.assertEqual(result["commit_sha"], "new-commit-sha")
+
+        payload = mock_put.call_args.kwargs["json"]
+
+        decoded_content = base64.b64decode(
+            payload["content"]
+        ).decode("utf-8")
+
+        self.assertEqual(decoded_content, content)
+        self.assertEqual(payload["sha"], "old-file-sha")
+        self.assertEqual(payload["branch"], "main")
+
+        response.raise_for_status.assert_called_once()
+
+    @patch.dict(os.environ, {}, clear=True)
+    @patch("repositories.services.github_service.requests.put")
+    def test_update_file_rejects_missing_token(self, mock_put):
+
+        with self.assertRaisesMessage(
+            ValueError,
+            "GITHUB_TOKEN is required to update GitHub files.",
+        ):
+            GitHubService.update_file(
+                owner="example",
+                repo="project",
+                path="requirements.txt",
+                branch="main",
+                content="requests==2.32.5\n",
+                sha="old-file-sha",
+                commit_message="Update requests",
+            )
+
+        mock_put.assert_not_called()
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"})
+    @patch("repositories.services.github_service.requests.put")
+    def test_update_file_rejects_concurrent_conflict(self, mock_put):
+        response = Mock()
+        response.status_code = 409
+
+        mock_put.return_value = response
+
+        with self.assertRaisesMessage(
+            ValueError,
+            "GitHub rejected the update because the file changed concurrently.",
+        ):
+            GitHubService.update_file(
+                owner="example",
+                repo="project",
+                path="requirements.txt",
+                branch="main",
+                content="requests==2.32.5\n",
+                sha="old-file-sha",
+                commit_message="Update requests",
+            )
+
+        mock_put.assert_called_once()
+
+    @patch.dict(os.environ, {"GITHUB_TOKEN": "test-token"})
+    @patch("repositories.services.github_service.requests.put")
+    def test_update_file_rejects_unprocessable_request(self, mock_put):
+        response = Mock()
+        response.status_code = 422
+
+        mock_put.return_value = response
+
+        with self.assertRaisesMessage(
+            ValueError,
+            "GitHub rejected the update. The file SHA may be outdated or the request may be invalid.",
+        ):
+            GitHubService.update_file(
+                owner="example",
+                repo="project",
+                path="requirements.txt",
+                branch="main",
+                content="requests==2.32.5\n",
+                sha="old-file-sha",
+                commit_message="Update requests",
+            )
+
+        mock_put.assert_called_once()
+        

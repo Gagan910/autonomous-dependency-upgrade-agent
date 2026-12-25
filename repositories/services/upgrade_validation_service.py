@@ -211,6 +211,9 @@ class UpgradeValidationService:
             self.build_dependency_check_command(),
             workspace_path=workspace_path,
             image=image,
+            environment={
+                "PYTHONPATH": "/tmp/dependency-agent-packages",
+            },
         )
 
         return {
@@ -403,6 +406,7 @@ class UpgradeValidationService:
         workspace_path=None,
         network_enabled=False,
         image=None,
+        environment=None,
     ):
         if not isinstance(command, list) or not command:
             raise ValueError("Command must be a non-empty list.")
@@ -425,6 +429,23 @@ class UpgradeValidationService:
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=128m",
         ]
+
+
+        if environment is not None:
+            if not isinstance(environment, dict):
+                raise ValueError("Environment must be a dictionary.")
+
+            for key, value in environment.items():
+                if not isinstance(key, str) or not key:
+                    raise ValueError("Environment variable name is invalid.")
+
+                if not isinstance(value, str):
+                    raise ValueError("Environment variable value must be a string.")
+
+                docker_command.extend([
+                    "--env",
+                    f"{key}={value}",
+                ])
 
         if network_enabled:
             docker_command.extend(["--network", "bridge"])
@@ -499,3 +520,65 @@ class UpgradeValidationService:
                 "stdout": "",
                 "stderr": "Docker executable was not found.",
             }
+
+    def validate_resolved_dependency_set(
+        self,
+        resolution_result,
+        workspace_path,
+        python_version=None,
+    ):
+        if not isinstance(resolution_result, dict):
+            raise ValueError("Resolution result must be a dictionary.")
+
+        if not resolution_result.get("success"):
+            return {
+                "success": False,
+                "stage": "resolution",
+                "reason": "Dependency resolution was unsuccessful.",
+                "validation": None,
+            }
+
+        resolved_packages = resolution_result.get("resolved_packages")
+
+        if not isinstance(resolved_packages, list) or not resolved_packages:
+            raise ValueError(
+                "Resolved package list must be a non-empty list."
+            )
+
+        package_requirements = []
+
+        for package in resolved_packages:
+            if not isinstance(package, dict):
+                raise ValueError("Invalid resolved package record.")
+
+            package_name = package.get("package_name")
+            version = package.get("version")
+
+            if not package_name or not version:
+                raise ValueError(
+                    "Resolved package name and version are required."
+                )
+
+            package_requirements.append(
+                f"{package_name}=={version}"
+            )
+
+        runtime_image = (
+            DependencyResolutionService.get_runtime_image(
+                python_version
+            )
+            or self.image
+        )
+
+        validation_result = self.validate_package_installation(
+            package_requirements,
+            workspace_path,
+            image=runtime_image,
+        )
+
+        return {
+            "success": validation_result["success"],
+            "stage": validation_result["stage"],
+            "resolved_package_count": len(package_requirements),
+            "validation": validation_result,
+        }

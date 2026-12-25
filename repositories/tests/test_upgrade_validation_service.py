@@ -1187,3 +1187,188 @@ class UpgradeValidationServiceTests(SimpleTestCase):
         )
 
         self.service.cleanup_validation_result(result)
+
+
+    def test_validate_resolved_dependency_set_successfully(self):
+        resolution_result = {
+            "success": True,
+            "resolved_packages": [
+                {"package_name": "django", "version": "5.2"},
+                {"package_name": "asgiref", "version": "3.8.1"},
+            ],
+        }
+
+        self.service.validate_package_installation = Mock(
+            return_value={
+                "success": True,
+                "stage": "completed",
+                "installation": {"success": True},
+                "dependency_check": {"success": True},
+            }
+        )
+
+        workspace = self.service.create_workspace()
+
+        result = self.service.validate_resolved_dependency_set(
+            resolution_result,
+            workspace["workspace_path"],
+            python_version="3.11",
+        )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["stage"], "completed")
+        self.assertEqual(result["resolved_package_count"], 2)
+
+        self.service.validate_package_installation.assert_called_once_with(
+            ["django==5.2", "asgiref==3.8.1"],
+            workspace["workspace_path"],
+            image="python:3.11-slim",
+        )
+
+        self.service.cleanup_workspace(workspace["workspace_path"])
+
+
+    def test_validate_resolved_dependency_set_stops_on_resolution_failure(self):
+        resolution_result = {
+            "success": False,
+            "resolved_packages": [],
+        }
+
+        self.service.validate_package_installation = Mock()
+
+        workspace = self.service.create_workspace()
+
+        result = self.service.validate_resolved_dependency_set(
+            resolution_result,
+            workspace["workspace_path"],
+        )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["stage"], "resolution")
+        self.assertIsNone(result["validation"])
+
+        self.service.validate_package_installation.assert_not_called()
+
+        self.service.cleanup_workspace(workspace["workspace_path"])
+
+
+    def test_validate_resolved_dependency_set_rejects_empty_packages(self):
+        resolution_result = {
+            "success": True,
+            "resolved_packages": [],
+        }
+
+        workspace = self.service.create_workspace()
+
+        with self.assertRaisesMessage(
+            ValueError,
+            "Resolved package list must be a non-empty list.",
+        ):
+            self.service.validate_resolved_dependency_set(
+                resolution_result,
+                workspace["workspace_path"],
+            )
+
+        self.service.cleanup_workspace(workspace["workspace_path"])
+
+
+    def test_validate_resolved_dependency_set_reports_installation_failure(self):
+        resolution_result = {
+            "success": True,
+            "resolved_packages": [
+                {"package_name": "django", "version": "5.2"},
+            ],
+        }
+
+        self.service.validate_package_installation = Mock(
+            return_value={
+                "success": False,
+                "stage": "installation",
+                "installation": {"success": False},
+                "dependency_check": None,
+            }
+        )
+
+        workspace = self.service.create_workspace()
+
+        result = self.service.validate_resolved_dependency_set(
+            resolution_result,
+            workspace["workspace_path"],
+        )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["stage"], "installation")
+
+        self.service.cleanup_workspace(workspace["workspace_path"])
+
+
+    def test_validate_resolved_dependency_set_reports_dependency_check_failure(self):
+        resolution_result = {
+            "success": True,
+            "resolved_packages": [
+                {"package_name": "django", "version": "5.2"},
+            ],
+        }
+
+        self.service.validate_package_installation = Mock(
+            return_value={
+                "success": False,
+                "stage": "dependency_check",
+                "installation": {"success": True},
+                "dependency_check": {"success": False},
+            }
+        )
+
+        workspace = self.service.create_workspace()
+
+        result = self.service.validate_resolved_dependency_set(
+            resolution_result,
+            workspace["workspace_path"],
+        )
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["stage"], "dependency_check")
+
+        self.service.cleanup_workspace(workspace["workspace_path"])
+
+
+    def test_dependency_check_receives_pythonpath_environment(self):
+        with patch.object(
+            UpgradeValidationService,
+            "run_container_command",
+            side_effect=[
+                {
+                    "success": True,
+                    "exit_code": 0,
+                    "stdout": "Installation successful",
+                    "stderr": "",
+                },
+                {
+                    "success": True,
+                    "exit_code": 0,
+                    "stdout": "No broken requirements found.",
+                    "stderr": "",
+                },
+            ],
+        ) as mock_run:
+            workspace = self.service.create_workspace()
+
+            result = self.service.validate_package_installation(
+                ["six==1.17.0"],
+                workspace["workspace_path"],
+            )
+
+            self.assertTrue(result["success"])
+
+            dependency_check_call = mock_run.call_args_list[1]
+
+            self.assertEqual(
+                dependency_check_call.kwargs["environment"],
+                {
+                    "PYTHONPATH": "/tmp/dependency-agent-packages",
+                },
+            )
+
+            self.service.cleanup_workspace(
+                workspace["workspace_path"]
+            )
