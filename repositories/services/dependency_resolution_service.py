@@ -453,6 +453,12 @@ class DependencyResolutionService:
             "-r",
             "/requirements.txt",
         ]
+        
+        if os.name == "posix" and hasattr(os, "getuid"):
+            docker_command[3:3] = [
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
+            ]
 
         try:
             result = subprocess.run(
