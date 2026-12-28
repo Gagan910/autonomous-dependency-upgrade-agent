@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from repositories.models import Repository
+from repositories.models import DependencyAnalysisRun, Repository
 from repositories.services.constraint_approval_service import (
     ConstraintApprovalService,
 )
@@ -23,6 +23,10 @@ class RepairWorkflowIntegrationTests(TestCase):
             default_branch="main",
         )
 
+        self.analysis_run = DependencyAnalysisRun.objects.create(
+            repository=self.repository,
+        )
+
         self.original_content = "requests>=2.0\n"
 
         proposals = [
@@ -40,6 +44,7 @@ class RepairWorkflowIntegrationTests(TestCase):
             repository_id=self.repository.id,
             proposals=proposals,
             source_content=self.original_content,
+            analysis_run_id=self.analysis_run.id,
         )
 
         self.approval = ConstraintApprovalService.review_proposal(
@@ -288,6 +293,7 @@ class RepairWorkflowIntegrationTests(TestCase):
 
         pending_approvals = ConstraintApprovalService.save_proposals(
             repository_id=self.repository.id,
+            analysis_run_id=self.analysis_run.id,
             proposals=[
                 {
                     "package": "urllib3",

@@ -81,7 +81,7 @@ class UpgradeValidationService:
                 artifact_download_service=self.artifact_download_service,
             )
         )
-        
+
     def create_workspace(self):
         workspace_id = uuid.uuid4().hex
 
@@ -226,7 +226,7 @@ class UpgradeValidationService:
             "installation": install_result,
             "dependency_check": dependency_check,
         }
-        
+
     def resolve_and_validate_dependencies(
         self,
         package_name,
@@ -288,9 +288,9 @@ class UpgradeValidationService:
         finally:
             if cleanup_after_validation:
                 self.cleanup_workspace(workspace_path)
-                
+
     def cleanup_validation_result(self, result):
-            
+
         workspace = result.get("workspace")
 
         if not workspace:
@@ -310,7 +310,7 @@ class UpgradeValidationService:
             "workspace_id": workspace.get("workspace_id"),
             "cleaned_path": str(workspace_path),
         }
-        
+
     def _validate_source_tree(self, source_path):
         for root, directories, files in os.walk(
             source_path,

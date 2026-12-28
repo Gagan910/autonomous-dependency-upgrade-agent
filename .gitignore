@@ -5,3 +5,22 @@ __pycache__/
 .pytest_cache/
 db.sqlite3
 *.sqlite3
+# Local data and backups
+backups/
+backup/
+tmp/
+installed-packages.txt
+# Environment and credentials
+.env
+.env.*
+!.env.example
+# Python test/build artifacts
+.coverage
+.coverage.*
+htmlcov/
+dist/
+build/
+# Terraform local state
+.terraform/
+*.tfstate
+*.tfstate.*

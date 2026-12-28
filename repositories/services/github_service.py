@@ -38,7 +38,7 @@ class GitHubService:
         response.raise_for_status()
 
         return response.json()
-    
+
     @staticmethod
     def get_repository(owner: str, repo: str) -> dict:
 
@@ -262,6 +262,98 @@ class GitHubService:
             "size": data.get("size", 0),
             "html_url": data.get("html_url"),
         }
+
+    @staticmethod
+    def get_file_content(owner, repo, path, branch):
+        encoded_path = quote(path, safe="/")
+
+        url = (
+            f"https://api.github.com/repos/{owner}/{repo}"
+            f"/contents/{encoded_path}"
+        )
+
+        response = requests.get(
+            url,
+            headers=GitHubService.HEADERS,
+            params={"ref": branch},
+            timeout=15,
+        )
+
+        response.raise_for_status()
+
+        file_data = response.json()
+
+        if file_data.get("encoding") != "base64":
+            raise ValueError("GitHub did not return base64 file content.")
+
+        import base64
+
+        return base64.b64decode(file_data["content"]).decode("utf-8")
+
+    @staticmethod
+    def get_latest_file_commit(
+        owner: str,
+        repo: str,
+        path: str,
+        branch: str,
+        expected_file_sha: str,
+    ) -> dict:
+
+        url = (
+            f"{GitHubService.BASE_URL}/repos/"
+            f"{owner}/{repo}/commits"
+        )
+
+        response = requests.get(
+            url,
+            headers=GitHubService.HEADERS,
+            params={
+                "path": path,
+                "sha": branch,
+                "per_page": 1,
+            },
+            timeout=15,
+        )
+
+        response.raise_for_status()
+
+        commits = response.json()
+
+        if not commits:
+            raise ValueError(
+                "No GitHub commit was found for the dependency file."
+            )
+
+        commit_sha = commits[0]["sha"]
+
+        commit_url = (
+            f"{GitHubService.BASE_URL}/repos/"
+            f"{owner}/{repo}/commits/{commit_sha}"
+        )
+
+        commit_response = requests.get(
+            commit_url,
+            headers=GitHubService.HEADERS,
+            timeout=15,
+        )
+
+        commit_response.raise_for_status()
+
+        commit_data = commit_response.json()
+
+        for changed_file in commit_data.get("files", []):
+            if (
+                changed_file.get("filename") == path
+                and changed_file.get("sha") == expected_file_sha
+            ):
+                return {
+                    "commit_sha": commit_data["sha"],
+                    "commit_url": commit_data["html_url"],
+                }
+
+        raise ValueError(
+            "Could not verify the commit associated with the current file content."
+        )
 
     @staticmethod
     def update_file(

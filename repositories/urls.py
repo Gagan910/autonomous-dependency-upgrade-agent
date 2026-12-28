@@ -8,9 +8,15 @@ from repositories.views import (
     DependencyUpgradePlanView,
     ConstraintChangeProposalView,
     ConstraintChangeApprovalView,
+    DependencyAnalysisRunStatusView,
 )
 
 urlpatterns = [
+    path(
+        "<int:repository_id>/analysis-runs/<int:analysis_run_id>/",
+        DependencyAnalysisRunStatusView.as_view(),
+        name="analysis-run-status",
+    ),
     path(
         "<int:repository_id>/constraint-proposals/<int:approval_id>/review/",
         ConstraintChangeApprovalView.as_view(),

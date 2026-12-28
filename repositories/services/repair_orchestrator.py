@@ -1,4 +1,6 @@
 
+import requests
+from urllib.parse import quote
 from repositories.services.constraint_approval_service import (
     ConstraintApprovalService,
 )
@@ -48,6 +50,44 @@ class RepairOrchestrator:
         return True
 
     @staticmethod
+    def reconcile_github_write(
+        owner: str,
+        repo: str,
+        branch: str,
+        file_path: str,
+        original_sha: str,
+        updated_content: str,
+    ) -> bool:
+
+        current_metadata = GitHubService.get_file_metadata(
+            owner=owner,
+            repo=repo,
+            path=file_path,
+            branch=branch,
+        )
+
+        if current_metadata["sha"] == original_sha:
+            return False
+
+        current_content = GitHubService.get_file_content(
+            owner=owner,
+            repo=repo,
+            path=file_path,
+            branch=branch,
+        )
+
+        if current_content != updated_content:
+            return None
+
+        return GitHubService.get_latest_file_commit(
+            owner=owner,
+            repo=repo,
+            path=file_path,
+            branch=branch,
+            expected_file_sha=current_metadata["sha"],
+        )
+
+    @staticmethod
     def commit_repair(
         repair_result: dict,
         validation_result: dict,
@@ -86,18 +126,51 @@ class RepairOrchestrator:
             original_sha=repair_result["original_sha"],
         )
 
-        commit_result = GitHubService.update_file(
-            owner=owner,
-            repo=repo,
-            path=repair_result["file_path"],
-            branch=repair_result["branch"],
-            content=repair_result["updated_content"],
-            sha=repair_result["original_sha"],
-            commit_message=(
-                f"Upgrade {repair_result['package']} dependency to "
-                f"{repair_result['new_requirement']}"
-            ),
-        )
+        try:
+            github_result = GitHubService.update_file(
+                owner=owner,
+                repo=repo,
+                path=repair_result["file_path"],
+                branch=repair_result["branch"],
+                content=repair_result["updated_content"],
+                sha=repair_result["original_sha"],
+                commit_message=(
+                    f"Upgrade {repair_result['package']} dependency to "
+                    f"{repair_result['new_requirement']}"
+                ),
+            )
+
+        except (
+            requests.exceptions.Timeout,
+            requests.exceptions.ConnectionError,
+        ) as exc:
+            try:
+                reconciled = RepairOrchestrator.reconcile_github_write(
+                    owner=owner,
+                    repo=repo,
+                    branch=repair_result["branch"],
+                    file_path=repair_result["file_path"],
+                    original_sha=repair_result["original_sha"],
+                    updated_content=repair_result["updated_content"],
+                )
+            except Exception as reconciliation_error:
+                raise RuntimeError(
+                    "GitHub write outcome is uncertain. "
+                    "Remote state could not be verified; do not retry automatically."
+                ) from reconciliation_error
+
+            if not reconciled:
+                raise RuntimeError(
+                    "GitHub write outcome is uncertain. "
+                    "The intended content was not found; do not retry automatically."
+                ) from exc
+
+            github_result = {
+                "path": repair_result["file_path"],
+                "file_sha": None,
+                "commit_sha": reconciled["commit_sha"],
+                "commit_url": reconciled["commit_url"],
+            }
 
         repair_result["status"] = "committed"
         repair_result["repository_modified"] = True
@@ -106,8 +179,8 @@ class RepairOrchestrator:
             "status": "committed",
             "repository_modified": True,
             "file_path": repair_result["file_path"],
-            "commit_sha": commit_result["commit_sha"],
-            "commit_url": commit_result["commit_url"],
+            "commit_sha": github_result["commit_sha"],
+            "commit_url": github_result["commit_url"],
         }
 
     @staticmethod

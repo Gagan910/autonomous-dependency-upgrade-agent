@@ -537,6 +537,16 @@ class UpgradePlannerService:
 
         return {
             "package": dependency.package_name,
+            "dependency_file_id": getattr(
+                dependency,
+                "dependency_file_id",
+                getattr(dependency.dependency_file, "id", None),
+            ),
+            "dependency_file_path": getattr(
+                dependency.dependency_file,
+                "path",
+                None,
+            ),
             "current_version": str(current),
             "status": status,
             "constraint": dependency.version_specifier,

@@ -1,0 +1,17 @@
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dependency-agent-config
+  namespace: dependency-agent
+data:
+  DJANGO_DEBUG: "False"
+  DJANGO_ALLOWED_HOSTS: "localhost,127.0.0.1,dependency-agent.local,django-api,django-api.dependency-agent.svc"
+
+  DB_HOST: "postgres"
+  DB_PORT: "5432"
+
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_DEPENDENCY_ANALYSIS_TOPIC: "dependency-analysis-jobs"
+
+  GROQ_MODEL: "llama-3.3-70b-versatile"

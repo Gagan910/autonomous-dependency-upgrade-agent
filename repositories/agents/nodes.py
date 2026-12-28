@@ -25,6 +25,24 @@ from repositories.models import (
 from django.core.exceptions import ObjectDoesNotExist
 from repositories.models import ConstraintChangeApproval
 
+from repositories.models import (
+    Repository,
+    Dependency,
+    DependencyFile,
+    DependencyVulnerability,
+    ConstraintChangeApproval,
+)
+
+from repositories.services.github_service import GitHubService
+
+from repositories.services.constraint_approval_service import (
+    ConstraintApprovalService,
+)
+
+from repositories.services.dynamic_upgrade_planning_service import (
+    DynamicUpgradePlanningService,
+)
+
 def validate_repository_input(
     state: DependencyAgentState,
 ) -> dict:
@@ -213,7 +231,7 @@ def analyze_dependency_conflicts(
         "analysis_status": "conflicts_analyzed",
         "errors": state.get("errors", []),
     }
-    
+
 def plan_repository_upgrades(
     state: DependencyAgentState,
 ) -> dict:
@@ -270,12 +288,22 @@ def plan_repository_upgrades(
                 "candidates": [],
             })
 
+    dynamic_planner = DynamicUpgradePlanningService()
+
+    dynamic_plan = dynamic_planner.build_plan(
+        upgrade_candidates=upgrade_candidates,
+        vulnerabilities=state.get("vulnerabilities", []),
+        dependency_conflicts=state.get("dependency_conflicts", []),
+    )
+
     return {
         "upgrade_candidates": upgrade_candidates,
+        "dynamic_upgrade_plan": dynamic_plan["steps"],
+        "dynamic_plan_summary": dynamic_plan["summary"],
         "analysis_status": "upgrades_planned",
         "errors": state.get("errors", []),
     }
-    
+
 def evaluate_upgrade_approvals(
     state: DependencyAgentState,
 ) -> dict:
@@ -295,6 +323,8 @@ def evaluate_upgrade_approvals(
 
             evaluation = {
                 "package": plan.get("package"),
+                "dependency_file_id": plan.get("dependency_file_id"),
+                "dependency_file_path": plan.get("dependency_file_path"),
                 "version": candidate.get("version"),
                 "current_constraint": plan.get("constraint"),
                 "candidate": candidate,
@@ -322,12 +352,14 @@ def evaluate_upgrade_approvals(
         "analysis_status": "approvals_evaluated",
         "errors": state.get("errors", []),
     }
-    
+
+
 def propose_constraint_changes(state: DependencyAgentState) -> dict:
     """
     Create proposed dependency constraint changes.
     Proposals require manual approval and do not modify repository files.
     """
+
     service = ConstraintChangeService()
     proposals = []
 
@@ -342,6 +374,8 @@ def propose_constraint_changes(state: DependencyAgentState) -> dict:
             proposals.append({
                 "package": item.get("package"),
                 "version": item.get("version"),
+                "dependency_file_id": item.get("dependency_file_id"),
+                "dependency_file_path": item.get("dependency_file_path"),
                 "success": True,
                 "proposal": proposal,
                 "decision": item.get("decision"),
@@ -351,6 +385,8 @@ def propose_constraint_changes(state: DependencyAgentState) -> dict:
             proposals.append({
                 "package": item.get("package"),
                 "version": item.get("version"),
+                "dependency_file_id": item.get("dependency_file_id"),
+                "dependency_file_path": item.get("dependency_file_path"),
                 "success": False,
                 "reason": str(exc),
             })
@@ -374,17 +410,110 @@ def propose_constraint_changes(state: DependencyAgentState) -> dict:
     }
 
 
+def persist_constraint_proposals(
+    state: DependencyAgentState,
+) -> dict:
+    """
+    Persist constraint proposals before human approval.
+    """
+
+    repository_id = state.get("repository_id")
+    analysis_run_id = state.get("analysis_run_id")
+
+    if not repository_id:
+        raise ValueError("Repository ID is required.")
+
+    if not analysis_run_id:
+        raise ValueError("Analysis run ID is required.")
+
+    proposals = state.get(
+        "constraint_change_proposals",
+        [],
+    )
+
+    successful_proposals = [
+        item
+        for item in proposals
+        if item.get("success") is True
+    ]
+
+    if not successful_proposals:
+        return {
+            "approval_record_ids": [],
+            "analysis_status": "no_proposals_to_approve",
+            "errors": state.get("errors", []),
+        }
+
+    source_contents = {}
+
+    dependency_file_ids = {
+        item.get("dependency_file_id")
+        for item in successful_proposals
+        if item.get("dependency_file_id") is not None
+    }
+
+    for file_id in dependency_file_ids:
+        try:
+            dependency_file = DependencyFile.objects.get(
+                id=file_id,
+                repository_id=repository_id,
+            )
+        except DependencyFile.DoesNotExist:
+            raise ValueError(
+                f"Dependency file {file_id} was not found."
+            )
+
+        if not dependency_file.download_url:
+            raise ValueError(
+                f"Download URL missing for "
+                f"{dependency_file.path}."
+            )
+
+        file_content = GitHubService.download_dependency_file(
+            dependency_file.download_url
+        )
+
+        source_contents[file_id] = file_content
+
+    saved_approvals = ConstraintApprovalService.save_proposals(
+        repository_id=repository_id,
+        proposals=successful_proposals,
+        source_content=source_contents,
+        analysis_run_id=analysis_run_id,
+    )
+
+    return {
+        "approval_record_ids": [
+            approval.id for approval in saved_approvals
+        ],
+        "analysis_status": "constraint_proposals_persisted",
+        "errors": state.get("errors", []),
+    }
+
+
 def load_constraint_approval_decisions(
     state: DependencyAgentState,
 ) -> dict:
     """
-    Load persisted human approval decisions from PostgreSQL.
+    Load persisted human approval decisions for the current analysis run.
     """
     repository_id = state.get("repository_id")
+    analysis_run_id = state.get("analysis_run_id")
 
-    approvals = ConstraintChangeApproval.objects.filter(
-        repository_id=repository_id
-    ).order_by("id")
+    if not repository_id:
+        raise ValueError("Repository ID is required.")
+
+    if not analysis_run_id:
+        raise ValueError("Analysis run ID is required.")
+
+    approvals = (
+        ConstraintChangeApproval.objects.filter(
+            repository_id=repository_id,
+            analysis_run_id=analysis_run_id,
+        )
+        .distinct()
+        .order_by("id")
+    )
 
     approved = []
     rejected = []
@@ -445,7 +574,7 @@ def validate_approved_upgrades(
             result = validation_service.resolve_and_validate_dependencies(
                 package_name=package_name,
                 version=version,
-                cleanup_after_validation=False,
+                cleanup_after_validation=True,
             )
 
             workspace = result.get("workspace") or {}
@@ -463,8 +592,27 @@ def validate_approved_upgrades(
                     or validation.get("reason")
                     or result.get("error")
                     or result.get("reason")
-                    or "Validation failed without a reported reason."
                 )
+
+                if not failure_reason:
+                    stderr = (
+                        resolution.get("stderr")
+                        or validation.get("stderr")
+                        or ""
+                    )
+
+                    stdout = (
+                        resolution.get("stdout")
+                        or validation.get("stdout")
+                        or ""
+                    )
+
+                    failure_reason = (
+                        stderr.strip()
+                        or stdout.strip()
+                        or "Validation failed without a reported reason."
+                    )
+
 
             validation_results.append({
                 "approval_id": approved.get("approval_id"),

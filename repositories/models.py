@@ -1,5 +1,8 @@
 
+import uuid
+
 from django.db import models
+from django.utils import timezone
 
 
 class Repository(models.Model):
@@ -47,6 +50,73 @@ class Repository(models.Model):
 
     def __str__(self):
         return self.full_name
+
+
+class DependencyAnalysisRun(models.Model):
+
+    STATUS_CHOICES = [
+        ("running", "Running"),
+        ("waiting_for_approval", "Waiting for Approval"),
+        ("completed", "Completed"),
+        ("failed", "Failed"),
+    ]
+
+    repository = models.ForeignKey(
+        Repository,
+        on_delete=models.CASCADE,
+        related_name="analysis_runs",
+    )
+
+    thread_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
+    )
+
+    status = models.CharField(
+        max_length=30,
+        choices=STATUS_CHOICES,
+        default="running",
+    )
+
+    error_message = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    started_at = models.DateTimeField(auto_now_add=True)
+
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    processing_token = models.UUIDField(
+        null=True,
+        blank=True,
+    )
+
+    lease_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    attempt_count = models.PositiveIntegerField(
+        default=0,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return (
+            f"{self.repository.full_name} - "
+            f"{self.thread_id} - {self.status}"
+        )
 
 
 class DependencyFile(models.Model):
@@ -141,7 +211,7 @@ class Dependency(models.Model):
         blank=True,
         default="",
     )
-    
+
     resolution_markers = models.JSONField(
         default=list,
         blank=True,
@@ -294,6 +364,14 @@ class ConstraintChangeApproval(models.Model):
         related_name="constraint_change_approvals",
     )
 
+    analysis_run = models.ForeignKey(
+        DependencyAnalysisRun,
+        on_delete=models.CASCADE,
+        related_name="constraint_approvals",
+        null=True,
+        blank=True,
+    )
+
     package_name = models.CharField(max_length=255)
 
     current_constraint = models.CharField(
@@ -343,6 +421,7 @@ class ConstraintChangeApproval(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=[
+                    "analysis_run",
                     "repository",
                     "package_name",
                     "current_constraint",
@@ -356,4 +435,61 @@ class ConstraintChangeApproval(models.Model):
         return (
             f"{self.repository.full_name} - "
             f"{self.package_name}: {self.status}"
+        )
+
+
+class DependencyAnalysisOutboxEvent(models.Model):
+    EVENT_TYPE_CHOICES = [
+        ("dependency_analysis.requested", "Dependency Analysis Requested"),
+    ]
+
+    analysis_run = models.ForeignKey(
+        DependencyAnalysisRun,
+        on_delete=models.CASCADE,
+        related_name="outbox_events",
+    )
+
+    event_type = models.CharField(
+        max_length=100,
+        choices=EVENT_TYPE_CHOICES,
+    )
+
+    payload = models.JSONField(default=dict)
+
+    attempts = models.PositiveIntegerField(default=0)
+
+    last_error = models.TextField(blank=True, default="")
+
+    available_at = models.DateTimeField(default=timezone.now)
+
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    # Prevent multiple publishers from claiming the same event.
+    claim_token = models.UUIDField(null=True, blank=True)
+
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["analysis_run", "event_type"],
+                name="unique_analysis_outbox_event",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["published_at", "available_at"],
+                name="outbox_pending_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.event_type} - "
+            f"Analysis Run {self.analysis_run_id}"
         )

@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-worker
+  namespace: dependency-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka-worker
+  template:
+    metadata:
+      labels:
+        app: kafka-worker
+    spec:
+      containers:
+        - name: kafka-worker
+          image: dependency-upgrade-agent:local
+          imagePullPolicy: IfNotPresent
+          command:
+            - python
+            - manage.py
+            - run_kafka_worker
+          envFrom:
+            - configMapRef:
+                name: dependency-agent-config
+            - secretRef:
+                name: dependency-agent-secrets
+            - secretRef:
+                name: dependency-agent-database
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi

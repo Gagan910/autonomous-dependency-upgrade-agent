@@ -1,4 +1,5 @@
 
+import requests
 from repositories.models import ConstraintChangeApproval
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -361,7 +362,7 @@ class RepairOrchestratorTests(SimpleTestCase):
                 file_path="requirements.txt",
                 original_sha="",
             )
-            
+
     @patch(
         "repositories.services.repair_orchestrator.GitHubService.update_file"
     )
@@ -511,7 +512,7 @@ class RepairOrchestratorTests(SimpleTestCase):
             )
 
         mock_update.assert_not_called()
-        
+
     @patch(
         "repositories.services.repair_orchestrator.GitHubService.update_file"
     )
@@ -535,7 +536,45 @@ class RepairOrchestratorTests(SimpleTestCase):
             )
 
         mock_update.assert_not_called()
-        
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.update_file"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.verify_file_unchanged"
+    )
+    def test_commit_repair_handles_github_write_failure(
+        self,
+        mock_verify,
+        mock_update,
+    ):
+        repair_result = {
+            "repository": "test-owner/test-repo",
+            "package": "requests",
+            "new_requirement": "requests==2.32.0",
+            "branch": "main",
+            "file_path": "requirements.txt",
+            "original_sha": "abc123",
+            "updated_content": "requests==2.32.0\n",
+            "status": "validated",
+        }
+
+        mock_update.side_effect = RuntimeError("GitHub write failed")
+
+        with self.assertRaisesMessage(
+            RuntimeError,
+            "GitHub write failed",
+        ):
+            RepairOrchestrator.commit_repair(
+                repair_result,
+                {"success": True},
+            )
+
+        mock_verify.assert_called_once()
+        mock_update.assert_called_once()
+        self.assertEqual(repair_result["status"], "validated")
+        self.assertNotIn("repository_modified", repair_result)
+
     @patch(
         "repositories.services.repair_orchestrator.GitHubService.update_file"
     )
@@ -562,7 +601,7 @@ class RepairOrchestratorTests(SimpleTestCase):
             )
 
         mock_update.assert_not_called()
-        
+
     @patch(
         "repositories.services.repair_orchestrator.RepairOrchestrator.commit_repair"
     )
@@ -622,7 +661,7 @@ class RepairOrchestratorTests(SimpleTestCase):
         mock_prepare.assert_called_once()
         mock_validate.assert_called_once()
         mock_commit.assert_called_once()
-        
+
     @patch(
         "repositories.services.repair_orchestrator.RepairOrchestrator.commit_repair"
     )
@@ -666,7 +705,7 @@ class RepairOrchestratorTests(SimpleTestCase):
         self.assertEqual(result["status"], "validation_failed")
         self.assertFalse(result["repository_modified"])
         mock_commit.assert_not_called()
-        
+
     @patch(
         "repositories.services.repair_orchestrator.RepairOrchestrator.commit_repair"
     )
@@ -702,3 +741,253 @@ class RepairOrchestratorTests(SimpleTestCase):
 
         mock_validate.assert_not_called()
         mock_commit.assert_not_called()
+
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.reconcile_github_write",
+        return_value=False,
+    )
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.update_file"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.verify_file_unchanged"
+    )
+    def test_commit_repair_does_not_retry_after_timeout(
+        self,
+        mock_verify,
+        mock_update,
+        mock_reconcile,
+    ):
+        repair_result = {
+            "repository": "test-owner/test-repo",
+            "package": "requests",
+            "new_requirement": "requests==2.32.0",
+            "branch": "main",
+            "file_path": "requirements.txt",
+            "original_sha": "abc123",
+            "updated_content": "requests==2.32.0\n",
+            "status": "validated",
+        }
+
+        mock_update.side_effect = requests.exceptions.Timeout(
+            "GitHub response timed out"
+        )
+
+        with self.assertRaisesMessage(
+            RuntimeError,
+            "GitHub write outcome is uncertain.",
+        ):
+            RepairOrchestrator.commit_repair(
+                repair_result,
+                {"success": True},
+            )
+
+        mock_update.assert_called_once()
+        self.assertEqual(repair_result["status"], "validated")
+        self.assertNotIn("repository_modified", repair_result)
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.update_file"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.verify_file_unchanged"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.reconcile_github_write",
+        return_value={
+            "commit_sha": "abc123commit",
+            "commit_url": "https://github.com/test-owner/test-repo/commit/abc123commit",
+        },
+    )
+    def test_commit_repair_marks_successful_reconciliation_as_committed(
+        self,
+        mock_reconcile,
+        mock_verify,
+        mock_update,
+    ):
+        repair_result = {
+            "repository": "test-owner/test-repo",
+            "package": "requests",
+            "new_requirement": "requests==2.32.0",
+            "branch": "main",
+            "file_path": "requirements.txt",
+            "original_sha": "abc123",
+            "updated_content": "requests==2.32.0\n",
+            "status": "validated",
+        }
+
+        mock_update.side_effect = requests.exceptions.Timeout(
+            "GitHub response timed out"
+        )
+
+        result = RepairOrchestrator.commit_repair(
+            repair_result,
+            {"success": True},
+        )
+
+        self.assertEqual(result["status"], "committed")
+        self.assertTrue(result["repository_modified"])
+        self.assertEqual(result["commit_sha"], "abc123commit")
+        self.assertEqual(
+            result["commit_url"],
+            "https://github.com/test-owner/test-repo/commit/abc123commit",
+        )
+
+        self.assertEqual(repair_result["status"], "committed")
+        self.assertTrue(repair_result["repository_modified"])
+
+        mock_verify.assert_called_once()
+        mock_update.assert_called_once()
+        mock_reconcile.assert_called_once()
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.update_file"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.verify_file_unchanged"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.RepairOrchestrator.reconcile_github_write"
+    )
+    def test_commit_repair_handles_reconciliation_failure(
+        self,
+        mock_reconcile,
+        mock_verify,
+        mock_update,
+    ):
+        repair_result = {
+            "repository": "test-owner/test-repo",
+            "package": "requests",
+            "new_requirement": "requests==2.32.0",
+            "branch": "main",
+            "file_path": "requirements.txt",
+            "original_sha": "abc123",
+            "updated_content": "requests==2.32.0\n",
+            "status": "validated",
+        }
+
+        mock_update.side_effect = requests.exceptions.Timeout(
+            "GitHub response timed out"
+        )
+
+        mock_reconcile.side_effect = requests.exceptions.ConnectionError(
+            "GitHub verification unavailable"
+        )
+
+        with self.assertRaisesMessage(
+            RuntimeError,
+            "GitHub write outcome is uncertain.",
+        ):
+            RepairOrchestrator.commit_repair(
+                repair_result,
+                {"success": True},
+            )
+
+        mock_verify.assert_called_once()
+        mock_update.assert_called_once()
+        mock_reconcile.assert_called_once()
+
+        self.assertEqual(repair_result["status"], "validated")
+        self.assertNotIn("repository_modified", repair_result)
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.download_dependency_file"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_file_metadata"
+    )
+    def test_reconcile_github_write_returns_false_when_sha_unchanged(
+        self,
+        mock_metadata,
+        mock_download,
+    ):
+        mock_metadata.return_value = {"sha": "abc123"}
+
+        result = RepairOrchestrator.reconcile_github_write(
+            owner="test-owner",
+            repo="test-repo",
+            branch="main",
+            file_path="requirements.txt",
+            original_sha="abc123",
+            updated_content="requests==2.32.0\n",
+        )
+
+        self.assertFalse(result)
+        mock_metadata.assert_called_once()
+        mock_download.assert_not_called()
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_latest_file_commit",
+        return_value={
+            "commit_sha": "abc123commit",
+            "commit_url": "https://github.com/test-owner/test-repo/commit/abc123commit",
+        },
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_file_content",
+        return_value="requests==2.32.0\n",
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_file_metadata",
+        return_value={"sha": "new-file-sha"},
+    )
+    def test_reconcile_github_write_returns_true_when_content_matches(
+        self,
+        mock_metadata,
+        mock_content,
+        mock_commit,
+    ):
+        result = RepairOrchestrator.reconcile_github_write(
+            owner="test-owner",
+            repo="test-repo",
+            branch="main",
+            file_path="requirements.txt",
+            original_sha="old-file-sha",
+            updated_content="requests==2.32.0\n",
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "commit_sha": "abc123commit",
+                "commit_url": "https://github.com/test-owner/test-repo/commit/abc123commit",
+            },
+        )
+
+        mock_metadata.assert_called_once()
+        mock_content.assert_called_once()
+        mock_commit.assert_called_once_with(
+            owner="test-owner",
+            repo="test-repo",
+            path="requirements.txt",
+            branch="main",
+            expected_file_sha="new-file-sha",
+        )
+
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_file_content"
+    )
+    @patch(
+        "repositories.services.repair_orchestrator.GitHubService.get_file_metadata"
+    )
+    def test_reconcile_github_write_returns_false_when_content_differs(
+        self,
+        mock_metadata,
+        mock_download,
+    ):
+        mock_metadata.return_value = {"sha": "new-sha"}
+        mock_download.return_value = "requests==2.31.0\n"
+
+        result = RepairOrchestrator.reconcile_github_write(
+            owner="test-owner",
+            repo="test-repo",
+            branch="main",
+            file_path="requirements.txt",
+            original_sha="abc123",
+            updated_content="requests==2.32.0\n",
+        )
+
+        self.assertFalse(result)
+        mock_metadata.assert_called_once()
+        mock_download.assert_called_once()

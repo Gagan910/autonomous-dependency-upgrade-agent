@@ -1,5 +1,6 @@
 from django.test import TestCase
 
+from repositories.models import DependencyAnalysisRun
 from repositories.models import Repository, ConstraintChangeApproval
 from repositories.services.constraint_approval_service import (
     ConstraintApprovalService,
@@ -80,7 +81,7 @@ class ConstraintApprovalServiceTests(TestCase):
                 approval_id=self.approval.id,
                 decision="rejected",
             )
-            
+
     def test_verify_approved_proposal(self):
         self.approval.status = "approved"
         self.approval.save(update_fields=["status"])
@@ -144,3 +145,78 @@ class ConstraintApprovalServiceTests(TestCase):
                 proposed_version="9.2.0",
                 source_content=self.source_content,
             )
+
+    def test_save_proposals_associates_analysis_run(self):
+        analysis_run = DependencyAnalysisRun.objects.create(
+            repository=self.repository,
+        )
+
+        proposals = [
+            {
+                "package": "Sphinx",
+                "version": "9.2.0",
+                "proposal": {
+                    "current_constraint": "==7.2.6",
+                    "proposed_constraint": "==9.2.0",
+                },
+            }
+        ]
+
+        result = self.service.save_proposals(
+            repository_id=self.repository.id,
+            proposals=proposals,
+            source_content=self.source_content,
+            analysis_run_id=analysis_run.id,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].analysis_run, analysis_run)
+
+    def test_same_proposal_can_be_associated_with_multiple_runs(self):
+        first_run = DependencyAnalysisRun.objects.create(
+            repository=self.repository,
+        )
+
+        second_run = DependencyAnalysisRun.objects.create(
+            repository=self.repository,
+        )
+
+        proposals = [
+            {
+                "package": "Django",
+                "version": "5.2.8",
+                "proposal": {
+                    "current_constraint": "==5.2.0",
+                    "proposed_constraint": "==5.2.8",
+                },
+            }
+        ]
+
+        first_result = self.service.save_proposals(
+            repository_id=self.repository.id,
+            proposals=proposals,
+            source_content=self.source_content,
+            analysis_run_id=first_run.id,
+        )
+
+        second_result = self.service.save_proposals(
+            repository_id=self.repository.id,
+            proposals=proposals,
+            source_content=self.source_content,
+            analysis_run_id=second_run.id,
+        )
+
+        self.assertNotEqual(
+            first_result[0].id,
+            second_result[0].id,
+        )
+
+        self.assertEqual(
+            first_result[0].analysis_run,
+            first_run,
+        )
+
+        self.assertEqual(
+            second_result[0].analysis_run,
+            second_run,
+        )

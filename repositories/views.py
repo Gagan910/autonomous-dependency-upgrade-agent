@@ -1,41 +1,48 @@
-from repositories.services.constraint_approval_service import (
-    ConstraintApprovalService,
-)
-
-from repositories.services.constraint_approval_service import (
-    ConstraintApprovalService,
-)
-from repositories.serializers import ConstraintChangeApprovalSerializer
 
 from requests.exceptions import HTTPError, RequestException
+
+from langgraph.types import Command
 
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from repositories.services.outbox_service import (
+    create_analysis_run_with_outbox,
+)
 
-from repositories.agents.graph import dependency_graph
-from repositories.models import Dependency, Repository
+from repositories.agents.graph import build_dependency_graph
+from repositories.agents.checkpointer import get_checkpointer
+
+from repositories.models import (
+    Dependency,
+    DependencyAnalysisRun,
+    Repository,
+)
+
 from repositories.serializers import (
+    ConstraintChangeApprovalSerializer,
     ConstraintChangeProposalSerializer,
     RepositorySerializer,
 )
+
+from repositories.services.constraint_approval_service import (
+    ConstraintApprovalService,
+)
 from repositories.services.repository_service import RepositoryService
-
 from repositories.services.dependency_file_service import DependencyFileService
-
 from repositories.services.dependency_service import DependencyService
-
-
-
 from repositories.services.dependency_conflict_service import (
     DependencyConflictService,
 )
-
 from repositories.services.repository_vulnerability_service import (
     RepositoryVulnerabilityService,
 )
 from repositories.services.upgrade_planner_service import (
     UpgradePlannerService,
+)
+
+from repositories.services.kafka_producer import (
+    publish_dependency_analysis_job,
 )
 
 
@@ -133,7 +140,6 @@ class RepositoryScanView(APIView):
             repository_dependencies = Dependency.objects.filter(
                 dependency_file__repository=repository
             ).select_related("dependency_file")
-
 
             conflict_input = [
                 {
@@ -296,6 +302,7 @@ class DependencyUpgradePlanView(APIView):
             )
 
 
+
 class ConstraintChangeProposalView(APIView):
 
     def post(self, request, repository_id):
@@ -312,52 +319,68 @@ class ConstraintChangeProposalView(APIView):
             )
 
         try:
-            result = dependency_graph.invoke({
-                "repository_id": repository.id
-            })
-
-            proposals = result.get(
-                "constraint_change_proposals",
-                [],
-            )
-
-            saved_approvals = ConstraintApprovalService.save_proposals(
-                repository_id=repository.id,
-                proposals=proposals,
-            )
-
-            serializer = ConstraintChangeProposalSerializer(
-                proposals,
-                many=True,
+            analysis_run, outbox_event = (
+                create_analysis_run_with_outbox(repository)
             )
 
             return Response(
                 {
                     "repository_id": repository.id,
-                    "approval_records_saved": len(saved_approvals),
+                    "analysis_run_id": analysis_run.id,
+                    "thread_id": str(analysis_run.thread_id),
                     "repository": repository.full_name,
-                    "status": result.get("analysis_status"),
-                    "summary": result.get(
-                        "constraint_change_summary",
-                        {},
+                    "status": "queued",
+                    "message": (
+                        "Dependency analysis job accepted "
+                        "and stored in the transactional outbox."
                     ),
-                    "proposals": serializer.data,
-                    "errors": result.get("errors", []),
+                    "outbox": {
+                        "event_id": outbox_event.id,
+                        "published": False,
+                    },
                 },
-                status=status.HTTP_200_OK,
+                status=status.HTTP_202_ACCEPTED,
             )
 
-        except RequestException:
+        except Exception:
             return Response(
-                {"error": "Unable to retrieve external package information."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                {
+                    "error": (
+                        "Unable to queue dependency analysis job."
+                    )
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        except (ValueError, RuntimeError) as error:
-            return Response(
-                {"error": str(error)},
-                status=status.HTTP_400_BAD_REQUEST,
+
+class DependencyAnalysisRunStatusView(APIView):
+
+    def get(self, request, repository_id, analysis_run_id):
+
+        try:
+            analysis_run = DependencyAnalysisRun.objects.get(
+                id=analysis_run_id,
+                repository_id=repository_id,
             )
+
+        except DependencyAnalysisRun.DoesNotExist:
+            return Response(
+                {"error": "Analysis run not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(
+            {
+                "repository_id": repository_id,
+                "analysis_run_id": analysis_run.id,
+                "thread_id": str(analysis_run.thread_id),
+                "status": analysis_run.status,
+                "error_message": analysis_run.error_message,
+                "started_at": analysis_run.started_at,
+                "completed_at": analysis_run.completed_at,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class ConstraintChangeApprovalView(APIView):
@@ -384,15 +407,118 @@ class ConstraintChangeApprovalView(APIView):
                 review_comment=request.data.get("review_comment", ""),
             )
 
-            serializer = ConstraintChangeApprovalSerializer(approval)
+            analysis_run = approval.analysis_run
 
-            return Response(
-                serializer.data,
-                status=status.HTTP_200_OK,
+            if analysis_run is None:
+                serializer = ConstraintChangeApprovalSerializer(approval)
+
+                return Response(
+                    {
+                        "approval": serializer.data,
+                        "workflow_status": "approval_saved",
+                        "message": (
+                            "Approval saved, but no analysis run "
+                            "is associated with this record."
+                        ),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            # Do not resume while other proposals remain pending.
+            from repositories.models import ConstraintChangeApproval
+
+            pending_count = (
+                ConstraintChangeApproval.objects.filter(
+                    analysis_run=analysis_run,
+                    status="pending",
+                ).count()
             )
 
+            serializer = ConstraintChangeApprovalSerializer(approval)
+
+            if pending_count > 0:
+                return Response(
+                    {
+                        "approval": serializer.data,
+                        "analysis_run_id": analysis_run.id,
+                        "workflow_status": "waiting_for_approval",
+                        "pending_approvals": pending_count,
+                        "message": (
+                            "Decision saved. Waiting for the remaining "
+                            "approval decisions."
+                        ),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            # All approval records have now been reviewed.
+            checkpointer = get_checkpointer()
+
+            checkpointed_graph = build_dependency_graph(
+                checkpointer=checkpointer
+            )
+
+            config = {
+                "configurable": {
+                    "thread_id": str(analysis_run.thread_id),
+                }
+            }
+
+            # Resume the original interrupted execution.
+            result = checkpointed_graph.invoke(
+                Command(
+                    resume={
+                        "approval_id": approval.id,
+                        "decision": approval.status,
+                    }
+                ),
+                config=config,
+            )
+
+            # Inspect the actual graph state after resuming.
+            graph_state = checkpointed_graph.get_state(config)
+
+            if graph_state.next:
+                workflow_status = "waiting_for_approval"
+                analysis_run.status = "waiting_for_approval"
+            else:
+                workflow_status = result.get(
+                    "analysis_status",
+                    "completed",
+                )
+                analysis_run.status = "completed"
+
+            analysis_run.error_message = ""
+
+            analysis_run.save(
+                update_fields=[
+                    "status",
+                    "error_message",
+                    "updated_at",
+                ]
+            )
+
+            return Response(
+                {
+                    "approval": serializer.data,
+                    "analysis_run_id": analysis_run.id,
+                    "thread_id": str(analysis_run.thread_id),
+                    "workflow_status": workflow_status,
+                    "result": result,
+                },
+                status=status.HTTP_200_OK,
+            )
         except ValueError as error:
             return Response(
                 {"error": str(error)},
                 status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        except (RequestException, RuntimeError) as error:
+            return Response(
+                {
+                    "error": str(error),
+                    "workflow_status": "resume_failed",
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )

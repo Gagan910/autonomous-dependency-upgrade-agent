@@ -19,20 +19,31 @@ class ConstraintApprovalService:
 
     @staticmethod
     @transaction.atomic
-    def save_proposals(repository_id, proposals, source_content):
+    def save_proposals(
+        repository_id,
+        proposals,
+        source_content,
+        analysis_run_id,
+    ):
         try:
             repository = Repository.objects.get(id=repository_id)
         except Repository.DoesNotExist:
             raise ValueError("Repository not found.")
 
-        if not isinstance(source_content, str):
-            raise ValueError("Source file content must be a string.")
+        from repositories.models import DependencyAnalysisRun
 
-        source_content_hash = (
-            ConstraintApprovalService.calculate_content_hash(
-                source_content
+        try:
+            analysis_run = DependencyAnalysisRun.objects.get(
+                id=analysis_run_id,
+                repository=repository,
             )
-        )
+        except DependencyAnalysisRun.DoesNotExist:
+            raise ValueError("Analysis run not found.")
+
+        if not isinstance(source_content, (str, dict)):
+            raise ValueError(
+                "Source content must be a string or a file-content mapping."
+            )
 
         saved_records = []
 
@@ -41,8 +52,14 @@ class ConstraintApprovalService:
 
             package_name = item.get("package")
             proposed_version = item.get("version")
-            current_constraint = proposal.get("current_constraint") or ""
-            proposed_constraint = proposal.get("proposed_constraint")
+
+            current_constraint = (
+                proposal.get("current_constraint") or ""
+            )
+
+            proposed_constraint = proposal.get(
+                "proposed_constraint"
+            )
 
             if not all([
                 package_name,
@@ -51,16 +68,40 @@ class ConstraintApprovalService:
             ]):
                 continue
 
-            approval, created = ConstraintChangeApproval.objects.get_or_create(
-                repository=repository,
-                package_name=package_name,
-                current_constraint=current_constraint,
-                proposed_constraint=proposed_constraint,
-                defaults={
-                    "proposed_version": proposed_version,
-                    "source_content_hash": source_content_hash,
-                    "status": "pending",
-                },
+            dependency_file_id = item.get("dependency_file_id")
+
+            if isinstance(source_content, dict):
+                file_content = source_content.get(
+                    dependency_file_id
+                )
+
+                if not isinstance(file_content, str):
+                    raise ValueError(
+                        f"Source content not found for dependency file "
+                        f"{dependency_file_id}."
+                    )
+            else:
+                file_content = source_content
+
+            source_content_hash = (
+                ConstraintApprovalService.calculate_content_hash(
+                    file_content
+                )
+            )
+
+            approval, created = (
+                ConstraintChangeApproval.objects.get_or_create(
+                    analysis_run=analysis_run,
+                    repository=repository,
+                    package_name=package_name,
+                    current_constraint=current_constraint,
+                    proposed_constraint=proposed_constraint,
+                    defaults={
+                        "proposed_version": proposed_version,
+                        "source_content_hash": source_content_hash,
+                        "status": "pending",
+                    },
+                )
             )
 
             saved_records.append(approval)
@@ -162,6 +203,6 @@ class ConstraintApprovalService:
             raise ValueError(
                 "Dependency file changed after approval."
             )
-            
+
         return approval
-    
+
