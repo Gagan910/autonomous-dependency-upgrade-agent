@@ -1,3 +1,5 @@
+
+import os
 import re
 import json
 
@@ -249,6 +251,12 @@ class DependencyResolutionService:
             "/wheelhouse/resolution-report.json",
             requirement,
         ]
+        
+        if os.name == "posix" and hasattr(os, "getuid"):
+            docker_command[3:3] = [
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
+            ]
 
         try:
             result = subprocess.run(

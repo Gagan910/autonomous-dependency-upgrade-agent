@@ -35,6 +35,7 @@ def get_checkpointer() -> PostgresSaver:
                 conninfo=DATABASE_URL,
                 min_size=1,
                 max_size=5,
+                kwargs={"autocommit": True},
                 open=False,
             )
 

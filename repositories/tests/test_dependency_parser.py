@@ -528,7 +528,10 @@ class DependencyParserTests(SimpleTestCase):
             "(python_version >= '3.10') and (sys_platform == 'win32')",
         )
 
-        self.assertTrue(child["is_applicable"])
+        self.assertEqual(
+            child["is_applicable"],
+            default_environment()["sys_platform"] == "win32",
+        )
 
 
     def test_uv_lock_preserves_same_package_from_different_marker_paths(self):
