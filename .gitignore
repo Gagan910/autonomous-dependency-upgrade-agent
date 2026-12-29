@@ -24,3 +24,8 @@ build/
 .terraform/
 *.tfstate
 *.tfstate.*
+
+# Checkov generated reports
+console,checkov-report.json/
+checkov-report.json
+checkov-report/
