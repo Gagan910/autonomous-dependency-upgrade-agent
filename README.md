@@ -16,6 +16,9 @@ The platform combines **Django REST Framework, LangGraph, MCP, Apache Kafka, Pos
 - **Conflict Detection:** Identify dependency and version constraint conflicts.
 - **Automated Repair:** Propose dependency file changes and validate upgrade plans.
 - **Human Approval:** Support review and approval before applying sensitive dependency changes.
+- **Candidate Shortlisting:** Limit manual constraint review to the two nearest compatible stable upgrade candidates per package and dependency file.
+- **Automated Validation:** Validate approved upgrade candidates and record validation outcomes and execution duration.
+- **Evaluation Metrics:** Expose repository-level validation counts, success/failure rates, and average validation duration.
 - **Asynchronous Processing:** Process analysis jobs through Apache Kafka.
 - **Transactional Outbox:** Reliably publish database-backed events to Kafka.
 - **Workflow Persistence:** Use PostgreSQL-backed LangGraph checkpointing for workflow recovery.
@@ -284,6 +287,7 @@ All application endpoints are available under:
 | POST | `<repository_id>/constraint-proposals/` | Queue asynchronous multi-agent analysis |
 | POST | `<repository_id>/constraint-proposals/<approval_id>/review/` | Approve or reject a proposed constraint change |
 | GET | `<repository_id>/analysis-runs/<analysis_run_id>/` | Retrieve analysis run status |
+| GET | `<repository_id>/evaluation/` | Retrieve repository upgrade-validation metrics |
 
 ### 1. Register a GitHub repository
 
@@ -335,7 +339,7 @@ curl -X POST http://127.0.0.1:8000/api/repositories/1/vulnerabilities/scan/
 
 The vulnerability scanner uses the OSV API to identify known vulnerabilities in repository dependencies.
 
-The response includes dependency scan statistics and vulnerability details, including available OSV identifiers, severity, and fixed versions.
+The response includes dependency scan statistics and vulnerability details, including available OSV identifiers, severity, and fixed versions. Dependencies without an exact declared or resolved version are reported as skipped; a zero-vulnerability result applies only to dependencies that were actually scanned.
 
 ### 4. Generate a dependency upgrade plan
 
@@ -401,7 +405,15 @@ Possible workflow statuses include:
 - `completed`
 - `failed`
 
-### 7. Review a proposed dependency change
+### 7. Retrieve upgrade evaluation metrics
+
+```bash
+curl http://127.0.0.1:8000/api/repositories/1/evaluation/
+```
+
+The response reports the number of recorded validations, successful and failed validations, success and failure rates, and average validation duration. Metrics are scoped to the selected repository and reflect only validations recorded in that database.
+
+### 8. Review a proposed dependency change
 
 Approve a proposal:
 
@@ -590,12 +602,15 @@ The project includes automated tests covering:
 - Checkpoint recovery
 - MCP integration
 - API endpoints
+- Upgrade candidate shortlisting and evaluation metrics
 
 Run the test suite:
 
 ```bash
 pytest -v
 ```
+
+**Latest local verification:** 514 tests passed.
 
 Run Django system checks:
 
@@ -647,6 +662,8 @@ The project uses automated workflows for:
 | Area | Status |
 |---|---|
 | Django REST API | Implemented |
+| Upgrade candidate shortlisting | Implemented and tested |
+| Automated upgrade validation and evaluation metrics | Implemented |
 | Multi-Agent Workflow | Implemented |
 | LangGraph Checkpointing | Implemented |
 | MCP Server | Implemented |
@@ -654,7 +671,7 @@ The project uses automated workflows for:
 | Transactional Outbox | Implemented |
 | PostgreSQL Integration | Implemented |
 | Docker | Implemented |
-| Kubernetes Local Deployment | Tested |
+| Kubernetes Local Deployment | Tested on Docker Desktop; API, repository scan, vulnerability scan, and evaluation endpoint verified |
 | Terraform Modules | Implemented and locally validated |
 | GitHub Actions | Configured |
 | AWS Live Deployment | Not deployed |
