@@ -1,0 +1,8 @@
+skip-check:
+  - CKV_AWS_338 # 30-day CloudWatch retention to control costs
+  - CKV_AWS_136 # ECR AES256 encryption; avoid customer-managed KMS
+  - CKV_AWS_129 # RDS log exports disabled to control costs
+  - CKV_AWS_118 # Enhanced monitoring disabled to control costs
+  - CKV_AWS_353 # Performance Insights disabled to control costs
+  - CKV_AWS_157 # Multi-AZ disabled to control costs
+  - CKV2_AWS_30 # PostgreSQL query logging disabled to control costs
