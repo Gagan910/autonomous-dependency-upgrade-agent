@@ -1,3 +1,10 @@
+
+from packaging.version import InvalidVersion, Version
+
+import time
+
+from repositories.services.evaluation_service import EvaluationService
+
 from repositories.services.upgrade_validation_service import (
     UpgradeValidationService,
 )
@@ -42,6 +49,11 @@ from repositories.services.constraint_approval_service import (
 from repositories.services.dynamic_upgrade_planning_service import (
     DynamicUpgradePlanningService,
 )
+
+from repositories.services.dependency_file_service import (
+    DependencyFileService,
+)
+from repositories.services.dependency_service import DependencyService
 
 def validate_repository_input(
     state: DependencyAgentState,
@@ -113,21 +125,35 @@ def load_repository(state: DependencyAgentState) -> dict:
         "errors": state.get("errors", []),
     }
 
-
 def load_repository_dependencies(
     state: DependencyAgentState,
 ) -> dict:
     """
-    Retrieve parsed dependencies belonging to the selected repository.
+    Discover GitHub dependency files, parse them,
+    persist dependencies, and load the saved records.
     """
 
     repository_id = state.get("repository_id")
 
+    repository = Repository.objects.get(
+        id=repository_id,
+        is_active=True,
+    )
+
+    # Discover and download dependency files from GitHub.
+    scan_results = DependencyFileService.scan_repository(repository)
+
+    # Parse each discovered file and persist its dependencies.
+    for result in scan_results:
+        DependencyService.parse_and_save(
+            dependency_file=result["file"],
+            content=result["content"],
+        )
+
+    # Load the saved dependency records.
     dependencies = (
         Dependency.objects
-        .filter(
-            dependency_file__repository_id=repository_id
-        )
+        .filter(dependency_file__repository_id=repository_id)
         .select_related("dependency_file")
         .order_by("package_name")
     )
@@ -308,7 +334,10 @@ def evaluate_upgrade_approvals(
     state: DependencyAgentState,
 ) -> dict:
     """
-    Evaluate upgrade candidates for automated validation eligibility.
+    Evaluate upgrade candidates and shortlist constraint changes.
+
+    At most two nearest stable alternatives are retained per
+    package and dependency file for human approval.
     """
 
     approval_service = UpgradeApprovalService()
@@ -333,26 +362,67 @@ def evaluate_upgrade_approvals(
 
             if decision["eligible"]:
                 approved_candidates.append(evaluation)
+
             elif decision["status"] == "requires_constraint_change":
                 constraint_change_candidates.append(evaluation)
+
             else:
                 rejected_candidates.append(evaluation)
 
+    # Group alternatives by package and dependency file.
+    grouped_candidates = {}
+
+    for item in constraint_change_candidates:
+        key = (
+            item.get("package"),
+            item.get("dependency_file_id"),
+        )
+        grouped_candidates.setdefault(key, []).append(item)
+
+    shortlisted_candidates = []
+
+    for candidates in grouped_candidates.values():
+
+        # Prefer the nearest higher stable versions.
+        def version_key(item):
+            try:
+                return Version(str(item["version"]))
+            except (InvalidVersion, TypeError, ValueError):
+                return None
+
+        valid_candidates = [
+            item for item in candidates
+            if version_key(item) is not None
+        ]
+
+        valid_candidates.sort(key=version_key)
+
+        shortlisted_candidates.extend(valid_candidates[:2])
+
+        # Invalid version entries are rejected rather than proposed.
+        rejected_candidates.extend(
+            item for item in candidates
+            if version_key(item) is None
+        )
+
     return {
-        "constraint_change_candidates": constraint_change_candidates,
+        "constraint_change_candidates": shortlisted_candidates,
         "approved_candidates": approved_candidates,
         "rejected_candidates": rejected_candidates,
         "approval_summary": {
             "total_evaluated": (
-                len(approved_candidates) + len(rejected_candidates)
+                len(approved_candidates)
+                + len(rejected_candidates)
+                + len(constraint_change_candidates)
             ),
             "eligible": len(approved_candidates),
             "rejected": len(rejected_candidates),
+            "awaiting_constraint_review": len(shortlisted_candidates),
         },
         "analysis_status": "approvals_evaluated",
         "errors": state.get("errors", []),
     }
-
+    
 
 def propose_constraint_changes(state: DependencyAgentState) -> dict:
     """
@@ -553,22 +623,26 @@ def validate_approved_upgrades(
     state: DependencyAgentState,
 ) -> dict:
     """
-    Validate only human-approved constraint changes
-    inside isolated Docker containers.
+    Validate human-approved constraint changes
+    and record real evaluation metrics.
     """
 
     validation_service = UpgradeValidationService()
-
     validation_results = []
 
     approved_changes = state.get(
-        "approved_constraint_changes",
-        [],
+        "approved_constraint_changes", []
     )
+
+    repository_id = state.get("repository_id")
+    analysis_run_id = state.get("analysis_run_id")
 
     for approved in approved_changes:
         package_name = approved.get("package")
         version = approved.get("version")
+        approval_id = approved.get("approval_id")
+
+        start_time = time.perf_counter()
 
         try:
             result = validation_service.resolve_and_validate_dependencies(
@@ -577,14 +651,18 @@ def validate_approved_upgrades(
                 cleanup_after_validation=True,
             )
 
-            workspace = result.get("workspace") or {}
+            duration_ms = round(
+                (time.perf_counter() - start_time) * 1000
+            )
 
+            workspace = result.get("workspace") or {}
             resolution = result.get("resolution") or {}
             validation = result.get("validation") or {}
 
+            success = bool(result.get("success", False))
             failure_reason = None
 
-            if not result.get("success", False):
+            if not success:
                 failure_reason = (
                     resolution.get("error")
                     or resolution.get("reason")
@@ -600,7 +678,6 @@ def validate_approved_upgrades(
                         or validation.get("stderr")
                         or ""
                     )
-
                     stdout = (
                         resolution.get("stdout")
                         or validation.get("stdout")
@@ -613,14 +690,26 @@ def validate_approved_upgrades(
                         or "Validation failed without a reported reason."
                     )
 
+            EvaluationService.record_validation(
+                repository_id=repository_id,
+                analysis_run_id=analysis_run_id,
+                approval_id=approval_id,
+                package_name=package_name or "unknown",
+                proposed_version=version or "unknown",
+                success=success,
+                stage=result.get("stage"),
+                duration_ms=duration_ms,
+                error_message=failure_reason or "",
+            )
 
             validation_results.append({
-                "approval_id": approved.get("approval_id"),
+                "approval_id": approval_id,
                 "package": package_name,
                 "version": version,
-                "success": result.get("success", False),
+                "success": success,
                 "stage": result.get("stage"),
                 "reason": failure_reason,
+                "duration_ms": duration_ms,
                 "resolution": resolution,
                 "validation": validation,
                 "workspace_id": workspace.get("workspace_id"),
@@ -632,13 +721,30 @@ def validate_approved_upgrades(
             })
 
         except Exception as exc:
+            duration_ms = round(
+                (time.perf_counter() - start_time) * 1000
+            )
+
+            EvaluationService.record_validation(
+                repository_id=repository_id,
+                analysis_run_id=analysis_run_id,
+                approval_id=approval_id,
+                package_name=package_name or "unknown",
+                proposed_version=version or "unknown",
+                success=False,
+                stage="error",
+                duration_ms=duration_ms,
+                error_message=str(exc),
+            )
+
             validation_results.append({
-                "approval_id": approved.get("approval_id"),
+                "approval_id": approval_id,
                 "package": package_name,
                 "version": version,
                 "success": False,
                 "stage": "error",
                 "reason": str(exc),
+                "duration_ms": duration_ms,
             })
 
     successful = sum(
@@ -655,3 +761,4 @@ def validate_approved_upgrades(
         "analysis_status": "validations_completed",
         "errors": state.get("errors", []),
     }
+    

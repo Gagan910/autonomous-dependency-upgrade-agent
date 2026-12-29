@@ -1,4 +1,6 @@
 
+from repositories.services.evaluation_service import EvaluationService
+
 from requests.exceptions import HTTPError, RequestException
 
 from langgraph.types import Command
@@ -522,3 +524,29 @@ class ConstraintChangeApprovalView(APIView):
                 },
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+class RepositoryEvaluationView(APIView):
+
+    def get(self, request, repository_id):
+
+        repository = Repository.objects.filter(
+            id=repository_id
+        ).first()
+
+        if repository is None:
+            return Response(
+                {"error": "Repository not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        metrics = EvaluationService.get_metrics(
+            repository_id=repository_id
+        )
+
+        return Response(
+            {
+                "repository": repository.full_name,
+                "evaluation_metrics": metrics,
+            },
+            status=status.HTTP_200_OK,
+        )

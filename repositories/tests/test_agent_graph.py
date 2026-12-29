@@ -1,4 +1,4 @@
-from django.test import SimpleTestCase
+from django.test import TestCase
 from unittest.mock import patch
 
 from repositories.agents.repository_agent import RepositoryAgent
@@ -13,7 +13,7 @@ from repositories.agents.approval_agent import ApprovalAgent
 from repositories.agents.validation_agent import ValidationAgent
 
 
-class DependencyGraphTests(SimpleTestCase):
+class DependencyGraphTests(TestCase):
 
     def test_graph_compiles_successfully(self):
         graph = build_dependency_graph()
@@ -237,10 +237,12 @@ class DependencyGraphTests(SimpleTestCase):
             3,
         )
 
+    @patch("repositories.agents.nodes.EvaluationService.record_validation")
     @patch("repositories.agents.nodes.UpgradeValidationService")
     def test_validation_node_enables_workspace_cleanup(
         self,
         mock_validation_service,
+        mock_record_validation,
     ):
         mock_validation_service.return_value.resolve_and_validate_dependencies.return_value = {
             "success": True,
@@ -251,6 +253,8 @@ class DependencyGraphTests(SimpleTestCase):
         }
 
         state = {
+            "repository_id": 1,
+            "analysis_run_id": 1,
             "approved_constraint_changes": [
                 {
                     "approval_id": 1,
@@ -260,12 +264,19 @@ class DependencyGraphTests(SimpleTestCase):
             ],
         }
 
-        validate_approved_upgrades(state)
+        result = validate_approved_upgrades(state)
 
         mock_validation_service.return_value.resolve_and_validate_dependencies.assert_called_once_with(
             package_name="django",
             version="5.2",
             cleanup_after_validation=True,
+        )
+
+        mock_record_validation.assert_called_once()
+
+        self.assertEqual(
+            result["validation_results"][0]["success"],
+            True,
         )
 
     @patch.object(SecurityAgent, "analyze_repository_vulnerabilities")

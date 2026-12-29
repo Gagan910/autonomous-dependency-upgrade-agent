@@ -412,8 +412,17 @@ class DatabaseLeaseTests(TransactionTestCase):
         )
 
         self.assertTrue(claim["claimed"])
-
         token = claim["processing_token"]
+
+        # Move the current expiry earlier, but keep the lease valid.
+        earlier_expiration = timezone.now() + timedelta(seconds=30)
+
+        DependencyAnalysisRun.objects.filter(
+            id=self.analysis_run_id,
+            processing_token=token,
+        ).update(
+            lease_expires_at=earlier_expiration,
+        )
 
         self.analysis_run.refresh_from_db()
         original_expiration = self.analysis_run.lease_expires_at

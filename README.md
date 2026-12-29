@@ -269,21 +269,157 @@ http://127.0.0.1:8000/
 
 ## API Endpoints
 
-All application endpoints are under:
+All application endpoints are available under:
 
 ```text
 /api/repositories/
 ```
 
-| Endpoint | Purpose |
-|---|---|
-| `register/` | Register a repository |
-| `<repository_id>/scan/` | Scan a repository |
-| `<repository_id>/vulnerabilities/scan/` | Scan repository vulnerabilities |
-| `<repository_id>/dependencies/<dependency_id>/upgrade-plan/` | Generate an upgrade plan |
-| `<repository_id>/constraint-proposals/` | Create constraint change proposals |
-| `<repository_id>/constraint-proposals/<approval_id>/review/` | Review a proposed constraint change |
-| `<repository_id>/analysis-runs/<analysis_run_id>/` | Retrieve analysis run status |
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `register/` | Register a GitHub repository |
+| POST | `<repository_id>/scan/` | Discover and scan dependency files |
+| POST | `<repository_id>/vulnerabilities/scan/` | Scan dependencies against OSV |
+| POST | `<repository_id>/dependencies/<dependency_id>/upgrade-plan/` | Generate dependency upgrade candidates |
+| POST | `<repository_id>/constraint-proposals/` | Queue asynchronous multi-agent analysis |
+| POST | `<repository_id>/constraint-proposals/<approval_id>/review/` | Approve or reject a proposed constraint change |
+| GET | `<repository_id>/analysis-runs/<analysis_run_id>/` | Retrieve analysis run status |
+
+### 1. Register a GitHub repository
+
+**Request**
+
+```http
+POST /api/repositories/register/
+Content-Type: application/json
+```
+
+```json
+{
+  "owner": "psf",
+  "repo": "requests"
+}
+```
+
+**cURL**
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/repositories/register/ \
+  -H "Content-Type: application/json" \
+  -d '{"owner":"psf","repo":"requests"}'
+```
+
+The API validates the GitHub repository and returns its registered repository record.
+
+### 2. Scan repository dependencies
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/repositories/1/scan/
+```
+
+The scan discovers supported dependency files, including:
+
+- `requirements.txt`
+- `pyproject.toml`
+- `Pipfile`
+- `poetry.lock`
+- `uv.lock`
+
+The response includes scanned file information, dependency counts, and dependency conflict analysis.
+
+### 3. Scan for known vulnerabilities
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/repositories/1/vulnerabilities/scan/
+```
+
+The vulnerability scanner uses the OSV API to identify known vulnerabilities in repository dependencies.
+
+The response includes dependency scan statistics and vulnerability details, including available OSV identifiers, severity, and fixed versions.
+
+### 4. Generate a dependency upgrade plan
+
+```http
+POST /api/repositories/1/dependencies/1/upgrade-plan/
+Content-Type: application/json
+```
+
+Example request:
+
+```json
+{
+  "target_python_version": "3.12"
+}
+```
+
+Alternatively, provide a target environment:
+
+```json
+{
+  "target_environment": {
+    "python_version": "3.12",
+    "operating_system": "linux",
+    "architecture": "x86_64"
+  }
+}
+```
+
+The planner evaluates available PyPI releases, Python compatibility, distribution artifact compatibility, and dependency impact.
+
+Upgrade candidates are classified according to their compatibility and review requirements. A newer release is not automatically considered safe to install.
+
+### 5. Trigger asynchronous multi-agent analysis
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/repositories/1/constraint-proposals/
+```
+
+This endpoint queues a dependency analysis job through the transactional outbox.
+
+A successful request returns HTTP `202 Accepted` with:
+
+- `repository_id`
+- `analysis_run_id`
+- `thread_id`
+- Workflow status
+- Outbox event information
+
+Kafka workers process the queued analysis job.
+
+### 6. Check analysis status
+
+```bash
+curl http://127.0.0.1:8000/api/repositories/1/analysis-runs/1/
+```
+
+The response includes the analysis run status, error information, start time, and completion time.
+
+Possible workflow statuses include:
+
+- `running`
+- `waiting_for_approval`
+- `completed`
+- `failed`
+
+### 7. Review a proposed dependency change
+
+Approve a proposal:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/repositories/1/constraint-proposals/1/review/ \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "approved",
+    "reviewed_by": "developer",
+    "review_comment": "Reviewed and approved."
+  }'
+```
+
+Reject a proposal by changing `decision` to `rejected`.
+
+The workflow waits until all pending proposals associated with the analysis run have been reviewed before resuming the interrupted LangGraph execution.
+
+### Django administration
 
 Django administration is available at:
 
@@ -291,7 +427,7 @@ Django administration is available at:
 /admin/
 ```
 
----
+
 
 ## Apache Kafka
 
